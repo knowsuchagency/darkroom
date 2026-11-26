@@ -1,0 +1,15 @@
+{
+  "name": "darkroom-deploy",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "deploy": "alchemy deploy",
+    "plan": "alchemy plan"
+  },
+  "dependencies": {
+    "@execution-associates/isb-alchemy": "^4.6.1",
+    "@effect/platform-bun": "4.1.5",
+    "alchemy": "2.0.0-beta.87",
+    "effect": "^4.1.4"
+  }
+}

@@ -25,6 +25,13 @@ type Config struct {
 	MaxLive    int    // Codex panes open at once
 	IdleTTL    time.Duration
 	JobTimeout time.Duration
+
+	// CodexSandbox is "workspace-write" (Codex confines its own commands) or
+	// "none", for when the whole server already runs in a container that is
+	// the sandbox. CodexModel and CodexEffort override Codex's config when set.
+	CodexSandbox string
+	CodexModel   string
+	CodexEffort  string
 }
 
 // Engine owns the sessions: their directories, their Codex panes in herdr and
@@ -334,11 +341,23 @@ func (e *Engine) codexArgs(dir, codexID string) []string {
 	if codexID != "" {
 		args = append(args, "resume", codexID)
 	}
-	// -a never: nobody is at the terminal to approve anything, so a refused
-	// command goes back to the model. The trust override stands in for the
-	// "do you trust this directory" screen, which would swallow the prompt.
-	return append(args, "-a", "never", "-s", "workspace-write",
-		"-c", fmt.Sprintf("projects.%q.trust_level=%q", dir, "trusted"))
+	// Nobody is at the terminal to approve anything, so a refused command goes
+	// back to the model. The trust override stands in for the "do you trust
+	// this directory" screen, which would swallow the prompt.
+	if e.cfg.CodexSandbox == "none" {
+		// The hooks are the ones herdr's Codex integration installs, which is
+		// how herdr learns the conversation id a parked session resumes by.
+		args = append(args, "--dangerously-bypass-approvals-and-sandbox", "--dangerously-bypass-hook-trust")
+	} else {
+		args = append(args, "-a", "never", "-s", "workspace-write")
+	}
+	if e.cfg.CodexModel != "" {
+		args = append(args, "-m", e.cfg.CodexModel)
+	}
+	if e.cfg.CodexEffort != "" {
+		args = append(args, "-c", fmt.Sprintf("model_reasoning_effort=%q", e.cfg.CodexEffort))
+	}
+	return append(args, "-c", fmt.Sprintf("projects.%q.trust_level=%q", dir, "trusted"))
 }
 
 // ensureLive returns the session's Codex pane, opening one when it is parked

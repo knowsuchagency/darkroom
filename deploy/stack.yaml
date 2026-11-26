@@ -1,0 +1,57 @@
+# darkroom as an isb stack: one container holding darkroom, herdr's server and
+# Codex. Deployed by alchemy.run.ts, which fills the ${VARS}.
+#
+# Codex runs with no sandbox of its own (DARKROOM_CODEX_SANDBOX=none): this
+# container is the sandbox. It sees none of the host but the one file below.
+name: "${STACK_NAME:-darkroom}"
+
+volumes:
+  data: {}   # sessions and images
+  codex: {}  # Codex's own home: its conversations, which a parked session resumes
+
+services:
+  darkroom:
+    image: "${DARKROOM_IMAGE:?set to the image to run}"
+    idmap: auto
+    cpus: "4"
+    mem_limit: 6g
+    # The public web on 443 and nothing else: ChatGPT for Codex, and reference
+    # images. No route to titan, the tailnet or the org's other instances.
+    # Needs isb 4.6.2 or later, whose DNS under an egress list answers an AAAA
+    # query with "no such record"; Codex's resolver fails a lookup whose AAAA
+    # query is refused.
+    egress: ["*:443"]
+    environment:
+      DARKROOM_LISTEN: 127.0.0.1:8120
+      # Every request here must carry a valid Access assertion, so it can face
+      # the bridge; the host publishes it on loopback for the tunnel.
+      DARKROOM_LISTEN_ACCESS: 0.0.0.0:8121
+      DARKROOM_ACCESS_TEAM: "${ACCESS_TEAM:?}"
+      DARKROOM_ACCESS_AUD: "${ACCESS_AUD:?}"
+      DARKROOM_PUBLIC_URL: "${PUBLIC_URL:-}"
+      DARKROOM_CODEX_SANDBOX: none
+      DARKROOM_CODEX_MODEL: "${CODEX_MODEL:-}"
+      DARKROOM_CODEX_EFFORT: "${CODEX_EFFORT:-}"
+      # Under the egress list every name resolves to isb's proxy, which is what
+      # keeps reference fetches outside; darkroom's own address check would
+      # refuse them all.
+      DARKROOM_EGRESS_CONFINED: "1"
+    volumes:
+      - {source: data, target: /home/dev/.local/share/darkroom, owner: "1000:1000"}
+      - {source: codex, target: /home/dev/.codex, owner: "1000:1000"}
+      # The host's Codex login, shared read-write as one file. Codex rewrites
+      # it in place when it refreshes its token, so host and container always
+      # hold the same token; a copy would go stale and log one of them out.
+      - {type: bind, source: "${CODEX_AUTH:?}", target: /home/dev/.codex/auth.json}
+    ports:
+      - "127.0.0.1:${ACCESS_PORT:-8121}:8121"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8120/healthz"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 30s
+    restart: always
+    deploy:
+      update_config:
+        order: stop-first

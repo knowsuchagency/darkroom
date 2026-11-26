@@ -25,7 +25,7 @@ written in a prompt is attached as a reference automatically.
 1. The request is written to `sessions/<id>/turns/<nnn>/BRIEF.md`: the prompt, the exact output
    paths, reference images by path, and the rules (image tool only, no code or SVG).
 2. If the session has no live pane, darkroom opens a tab in the `darkroom` herdr workspace and starts
-   `codex -a never -s workspace-write` there, resuming the session's Codex conversation by id when it
+   Codex there, resuming the session's Codex conversation by id when it
    has one. The directory is trusted with a `-c projects."<dir>".trust_level` override, so Codex
    never opens on its trust screen.
 3. One line is typed into Codex: read the brief and do what it says. Only that line reaches the
@@ -56,35 +56,17 @@ it fetches previews through `get_image`. The gallery page uses `/files`.
 
 ## Listeners and auth
 
-darkroom verifies, it never logs anyone in. Both listeners must be loopback.
+darkroom verifies, it never logs anyone in.
 
-- `-listen` (default `127.0.0.1:8120`): trusts whoever connects from this machine. Requests whose
-  `Host` is not a loopback name, and cross-site browser requests, are refused.
-- `-listen-access`: for the Cloudflare tunnel. Every request must carry a `Cf-Access-Jwt-Assertion`
-  signed by the team for this application's AUD tag; anything else is 403. It will not start without
-  `DARKROOM_ACCESS_TEAM` and `DARKROOM_ACCESS_AUD`.
+- `-listen` (default `127.0.0.1:8120`): trusts whoever connects, so it must be a loopback address.
+  Requests whose `Host` is not a loopback name, and cross-site browser requests, are refused. In the
+  deployed stack it exists only inside the container, for the health check.
+- `-listen-access`: every request must carry a `Cf-Access-Jwt-Assertion` signed by the team for this
+  application's AUD tag; anything else is 403. It will not start without `DARKROOM_ACCESS_TEAM` and
+  `DARKROOM_ACCESS_AUD`. Because it verifies everything, it may listen on any address.
 
-Whoever Access admits can prompt a Codex agent that runs as this user: its sandbox limits writes to
-the session folder, but it can read this machine's files. Keep the Access policy to people you
-would give a shell.
-
-To put it behind Access:
-
-1. Add an Access application for the hostname and copy its AUD tag.
-2. Route the hostname in the tunnel's ingress to `http://127.0.0.1:8121`.
-3. Write `~/.config/systemd/user/darkroom.service.d/access.conf`:
-
-   ```ini
-   [Service]
-   Environment=DARKROOM_LISTEN_ACCESS=127.0.0.1:8121
-   Environment=DARKROOM_ACCESS_TEAM=<team>
-   Environment=DARKROOM_ACCESS_AUD=<aud tag>
-   Environment=DARKROOM_PUBLIC_URL=https://<hostname>
-   ```
-
-4. `systemctl --user daemon-reload && systemctl --user restart darkroom`
-
-`DARKROOM_PUBLIC_URL` is what puts image and gallery links in tool results.
+Whoever Access admits can prompt a Codex agent. That agent runs inside the stack's container: it sees
+the session folders, Codex's home and the one mounted login file, and nothing else of the host.
 
 ## Settings
 
@@ -99,26 +81,50 @@ To put it behind Access:
 | `DARKROOM_MAX_LIVE` | `4` | Codex panes open at once |
 | `DARKROOM_IDLE_TTL` | `2h` | Idle time before a session is parked |
 | `DARKROOM_JOB_TIMEOUT` | `20m` | A job still running after this is interrupted |
+| `DARKROOM_CODEX_SANDBOX` | `workspace-write` | `none` runs Codex with no sandbox of its own, for inside a container |
+| `DARKROOM_CODEX_MODEL`, `DARKROOM_CODEX_EFFORT` | | Model and reasoning effort passed to Codex |
+| `DARKROOM_EGRESS_CONFINED` | | `1` when the network already limits this process to public hosts (an isb egress list) |
 | `DARKROOM_DEV_HOST` | | `1` adds `/dev/host`, a minimal MCP Apps host for viewing the card |
 
-Codex's model and reasoning level are whatever `~/.codex/config.toml` says.
+## Deployment
 
-## Build and run
+darkroom runs as the isb stack `darkroom` in the org `default`, one container built from the
+`Dockerfile`: darkroom, herdr's server and the Codex package, started together by
+`deploy/entrypoint.sh`. `deploy/stack.yaml` is the stack and `alchemy.run.ts` deploys it with
+[Alchemy](https://alchemy.run) through isb's provider.
 
-Go runs in the isb sandbox, not on the host.
+| What | Where |
+|---|---|
+| Sessions and images | volume `data`, at `/home/dev/.local/share/darkroom` |
+| Codex's home (its conversations, which parked sessions resume) | volume `codex`, at `/home/dev/.codex` |
+| The host's Codex login | `~/.codex/auth.json`, bind-mounted read-write as that one file |
+| Network | `egress: ["*:443"]`: the public web on 443 only |
+| Access listener | container `:8121`, published on the host's `127.0.0.1:8121` for the tunnel |
+
+Codex rewrites `auth.json` in place when it refreshes its token, so the host and the container
+always hold the same login. A copy would go stale, and its next refresh would log the other side
+out. The mount needs the file's directory among the org's bind roots:
+`isb org create default --bind-root ~/.codex`.
+
+Codex runs with `DARKROOM_CODEX_SANDBOX=none`, since the container is its sandbox. herdr's Codex
+integration is installed at start; it is how herdr learns each conversation's id.
 
 ```sh
-isb up -d            # the sandbox in isb.yaml
-mise run build       # vet, test, bin/darkroom
-mise run install     # copy to ~/.local/bin, install the user unit, restart
-journalctl --user -u darkroom -f
+isb up -d            # the dev sandbox in isb.yaml: Go, bun and Alchemy run in it
+mise run check       # go vet and go test
+mise run plan        # what a deploy would change
+mise run deploy      # build the image in isb, then alchemy deploy
+mise run logs
 ```
 
-Add it to Claude Code on this machine:
+`mise run deploy` builds `registry:darkroom:<VERSION>` and deploys it by digest, so an unchanged
+image restarts nothing. Settings are in `deploy.env`. The deploy token is the 1Password key
+`ISB_TOKEN_DARKROOM` (an isb token for the org, scoped to the stack, project, environment and secret
+tools), read by `scripts/alchemy.sh` for that one command. Alchemy's state is `.alchemy/` in this
+checkout. Undo a deploy with `isb --org default stack rollback darkroom`.
 
-```sh
-claude mcp add --transport http darkroom http://127.0.0.1:8120/mcp
-```
+The Cloudflare side is an Access application for the hostname (its AUD tag is `ACCESS_AUD`) and a
+tunnel ingress rule sending the hostname to `http://127.0.0.1:8121`.
 
-To look at the card without a chat client, run with `DARKROOM_DEV_HOST=1` and open
+To look at the card without a chat client, run the binary with `DARKROOM_DEV_HOST=1` and open
 `/dev/host?tool=show_images&args={}&theme=dark&log=1` on the local listener.

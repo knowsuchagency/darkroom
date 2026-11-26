@@ -174,6 +174,12 @@ func (e *Engine) storeRef(sid string, data []byte) (string, error) {
 	return path, nil
 }
 
+// refFetchConfined is set when the network itself only lets this process
+// reach public hosts (an isb egress list, whose proxy answers every name with
+// its own private address). The address check below would refuse everything
+// there, and is not what keeps the fetch outside.
+var refFetchConfined bool
+
 // refClient fetches reference images. The dialer refuses every address that
 // is not on the public internet, checked on the address actually connected
 // to, so neither a private hostname nor a redirect can reach inside.
@@ -189,6 +195,9 @@ var refClient = &http.Client{
 					return err
 				}
 				ip := net.ParseIP(host)
+				if refFetchConfined {
+					return nil
+				}
 				if ip == nil || !publicIP(ip) {
 					return fmt.Errorf("refusing to fetch from %s", host)
 				}

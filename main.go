@@ -90,7 +90,15 @@ func run() error {
 		Workspace: envOr("DARKROOM_WORKSPACE", "darkroom"),
 		PublicURL: strings.TrimRight(os.Getenv("DARKROOM_PUBLIC_URL"), "/"),
 		MaxLive:   4,
+
+		CodexSandbox: envOr("DARKROOM_CODEX_SANDBOX", "workspace-write"),
+		CodexModel:   os.Getenv("DARKROOM_CODEX_MODEL"),
+		CodexEffort:  os.Getenv("DARKROOM_CODEX_EFFORT"),
 	}
+	if cfg.CodexSandbox != "workspace-write" && cfg.CodexSandbox != "none" {
+		return errors.New(`DARKROOM_CODEX_SANDBOX must be "workspace-write" or "none"`)
+	}
+	refFetchConfined = os.Getenv("DARKROOM_EGRESS_CONFINED") == "1"
 	if v := os.Getenv("DARKROOM_MAX_LIVE"); v != "" {
 		if cfg.MaxLive, err = strconv.Atoi(v); err != nil || cfg.MaxLive < 1 {
 			return errors.New("DARKROOM_MAX_LIVE must be a positive number")
@@ -107,13 +115,18 @@ func run() error {
 			return errors.New("DARKROOM_PUBLIC_URL must be an https origin")
 		}
 	}
-	for _, addr := range []string{*listen, *listenAccess} {
-		if addr == "" {
-			continue
-		}
-		host, _, err := net.SplitHostPort(addr)
+	// The local listener trusts whoever connects, so it is loopback or nothing.
+	// The access listener verifies every request, so it may sit on any address
+	// (inside a container the tunnel reaches it over the bridge).
+	if *listen != "" {
+		host, _, err := net.SplitHostPort(*listen)
 		if ip := net.ParseIP(host); err != nil || ip == nil || !ip.IsLoopback() {
-			return fmt.Errorf("%s is not a loopback address; darkroom is reached through a tunnel, never a public port", addr)
+			return fmt.Errorf("-listen %s is not a loopback address; it trusts whoever connects", *listen)
+		}
+	}
+	if *listenAccess != "" {
+		if _, _, err := net.SplitHostPort(*listenAccess); err != nil {
+			return fmt.Errorf("-listen-access %s: %w", *listenAccess, err)
 		}
 	}
 	if *listen == "" && *listenAccess == "" {
