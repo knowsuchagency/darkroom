@@ -28,6 +28,7 @@ import (
 
 const (
 	previewEdge = 1536     // longest side of a preview, in pixels
+	thumbEdge   = 768      // longest side of a thumbnail: what a job's result carries
 	maxPixels   = 80 << 20 // refuse to decode anything larger
 	maxRefBytes = 25 << 20
 )
@@ -53,7 +54,13 @@ func describeImage(path string) (w, h int, mime string, err error) {
 
 // makePreview writes a JPEG no larger than previewEdge on its longest side.
 // Transparency is flattened onto white; the original file keeps its alpha.
-func makePreview(src, dst string) error {
+func makePreview(src, dst string) error { return makeJPEG(src, dst, previewEdge, 84) }
+
+// makeThumb writes the small JPEG a job's result carries: several of them
+// have to fit in one tool result.
+func makeThumb(src, dst string) error { return makeJPEG(src, dst, thumbEdge, 78) }
+
+func makeJPEG(src, dst string, edge, quality int) error {
 	w, h, _, err := describeImage(src)
 	if err != nil {
 		return err
@@ -71,8 +78,8 @@ func makePreview(src, dst string) error {
 		return err
 	}
 	pw, ph := w, h
-	if long := max(w, h); long > previewEdge {
-		pw, ph = max(1, w*previewEdge/long), max(1, h*previewEdge/long)
+	if long := max(w, h); long > edge {
+		pw, ph = max(1, w*edge/long), max(1, h*edge/long)
 	}
 	out := image.NewRGBA(image.Rect(0, 0, pw, ph))
 	draw.Draw(out, out.Bounds(), image.NewUniform(color.White), image.Point{}, draw.Src)
@@ -82,7 +89,7 @@ func makePreview(src, dst string) error {
 	if err != nil {
 		return err
 	}
-	if err := jpeg.Encode(o, out, &jpeg.Options{Quality: 84}); err != nil {
+	if err := jpeg.Encode(o, out, &jpeg.Options{Quality: quality}); err != nil {
 		o.Close()
 		os.Remove(tmp)
 		return err
@@ -247,7 +254,8 @@ func fetchImage(ctx context.Context, url string) ([]byte, error) {
 }
 
 // ImagePath returns the file behind an image id. variant is "preview" (the
-// downscaled JPEG, falling back to the original) or "full".
+// downscaled JPEG, falling back to the original), "thumb" (a smaller one, made
+// on first use) or "full".
 func (e *Engine) ImagePath(id, variant string) (path, mime string, err error) {
 	m := imageIDRe.FindStringSubmatch(id)
 	if m == nil {
@@ -264,6 +272,16 @@ func (e *Engine) ImagePath(id, variant string) (path, mime string, err error) {
 			continue
 		}
 		dir := e.turnDir(job.SessionID, job.Turn)
+		if variant == "thumb" {
+			thumb := filepath.Join(dir, strings.TrimSuffix(img.File, filepath.Ext(img.File))+".thumb.jpg")
+			if _, err := os.Stat(thumb); err == nil {
+				return thumb, "image/jpeg", nil
+			}
+			if makeThumb(filepath.Join(dir, img.File), thumb) == nil {
+				return thumb, "image/jpeg", nil
+			}
+			variant = "preview"
+		}
 		if variant == "preview" && img.Preview != "" {
 			return filepath.Join(dir, img.Preview), "image/jpeg", nil
 		}

@@ -9,7 +9,7 @@ terminal as needed. Results come back with a card (MCP Apps) that shows the imag
 
 | Tool | What it does |
 |---|---|
-| `generate_image` | Start a job. New session, or `session_id` to iterate in an existing one. `count` for several takes. Shows the card. |
+| `generate_image` | Start a job. New session, or `session_id` to iterate in an existing one. `count` for several takes. Shows the card. A finished job's result carries its first 4 images as 768 px thumbnails (`include_images: false` leaves them out). |
 | `wait_for_job` | Wait for a job that outlasted `generate_image`'s wait. |
 | `cancel_job` | Interrupt a running job (sends Esc to Codex). |
 | `show_images` | Show a session, a job or chosen image ids in the card. |

@@ -265,7 +265,7 @@
       try {
         let j;
         if (embedded) {
-          const res = await callTool("wait_for_job", { job_id: jobId, wait_seconds: 25 });
+          const res = await callTool("wait_for_job", { job_id: jobId, wait_seconds: 25, include_images: false });
           j = res && res.structuredContent && res.structuredContent.jobs && res.structuredContent.jobs[0];
           if (!j) throw new Error(resultText(res) || "no job in the reply");
         } else {

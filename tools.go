@@ -20,6 +20,13 @@ var appHTML string
 
 const uiMIME = "text/html;profile=mcp-app"
 
+// inlineImages is how many of a job's images its result carries.
+const inlineImages = 4
+
+// defaultWait is how long a call holds for a job, in seconds. Hosted
+// connectors give a tool call about a minute, so it stays well under that.
+const defaultWait = 40
+
 // uiURI carries a hash of the page, so a host that caches UI resources by URI
 // picks up a new build.
 var uiURI = func() string {
@@ -282,12 +289,14 @@ type generateIn struct {
 	Size            string   `json:"size,omitempty" jsonschema:"Exact pixel size such as 1584x396, when the result must be exactly that."`
 	ReferenceImages []string `json:"reference_images,omitempty" jsonschema:"Images Codex should look at first. Each is an image id from this server, an https URL, or a data: URI."`
 	Title           string   `json:"title,omitempty" jsonschema:"Short name for a new session."`
-	WaitSeconds     *int     `json:"wait_seconds,omitempty" jsonschema:"How long to wait for the result before returning the job still running. Default 60, at most 280."`
+	WaitSeconds     *int     `json:"wait_seconds,omitempty" jsonschema:"How long to wait for the result before returning the job still running. Default 40, at most 280. Hosted connectors cut a call off at about a minute, so leave the default there and follow with wait_for_job."`
+	IncludeImages   *bool    `json:"include_images,omitempty" jsonschema:"Return the finished images themselves (768 px thumbnails, the first 4) with the result, so you can look at them at once; get_image gives a larger view. Default true."`
 }
 
 type waitIn struct {
 	JobID       string `json:"job_id" jsonschema:"The job to wait for."`
-	WaitSeconds *int   `json:"wait_seconds,omitempty" jsonschema:"How long to wait. Default 60, at most 280. 0 returns the current state at once."`
+	WaitSeconds   *int   `json:"wait_seconds,omitempty" jsonschema:"How long to wait. Default 40, at most 280; hosted connectors cut a call off at about a minute. 0 returns the current state at once."`
+	IncludeImages *bool  `json:"include_images,omitempty" jsonschema:"Return the finished images themselves (768 px thumbnails, the first 4) with the result. Default true."`
 }
 
 type jobIn struct {
@@ -345,9 +354,29 @@ func newMCPServer(e *Engine, version string) *mcp.Server {
 		}}}, nil
 	})
 
-	jobResult := func(j *JobView) *mcp.CallToolResult {
+	// A finished job's result carries its images as well as their ids, so the
+	// model can judge them without a second call and a client that draws
+	// tool-result images shows them. Thumbnails, and at most inlineImages of them,
+	// so the whole result stays a few hundred kilobytes.
+	jobResult := func(j *JobView, withImages *bool) *mcp.CallToolResult {
 		g := &GalleryView{Title: e.sessionTitle(j.SessionID), SessionID: j.SessionID, GalleryURL: e.galleryURL(j.SessionID), Jobs: []JobView{*j}}
-		return textResult(jobText(j, g.GalleryURL), g)
+		res := textResult(jobText(j, g.GalleryURL), g)
+		if withImages != nil && !*withImages {
+			return res
+		}
+		for i, img := range j.Images {
+			if i == inlineImages {
+				break
+			}
+			path, mime, err := e.ImagePath(img.ID, "thumb")
+			if err != nil {
+				continue
+			}
+			if data, err := os.ReadFile(path); err == nil && len(data) <= 512<<10 {
+				res.Content = append(res.Content, &mcp.ImageContent{Data: data, MIMEType: mime})
+			}
+		}
+		return res
 	}
 
 	mcp.AddTool(srv, &mcp.Tool{
@@ -364,10 +393,10 @@ func newMCPServer(e *Engine, version string) *mcp.Server {
 		if err != nil {
 			return nil, nil, err
 		}
-		if j, err = e.Wait(ctx, j.JobID, clampWait(in.WaitSeconds, 60, 280)); err != nil {
+		if j, err = e.Wait(ctx, j.JobID, clampWait(in.WaitSeconds, defaultWait, 280)); err != nil {
 			return nil, nil, err
 		}
-		return jobResult(j), nil, nil
+		return jobResult(j, in.IncludeImages), nil, nil
 	})
 
 	mcp.AddTool(srv, &mcp.Tool{
@@ -376,11 +405,11 @@ func newMCPServer(e *Engine, version string) *mcp.Server {
 		Description: "Wait for a generate_image job and return it with its images. Returns the job still running if it outlasts wait_seconds; call again.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true},
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in waitIn) (*mcp.CallToolResult, any, error) {
-		j, err := e.Wait(ctx, in.JobID, clampWait(in.WaitSeconds, 60, 280))
+		j, err := e.Wait(ctx, in.JobID, clampWait(in.WaitSeconds, defaultWait, 280))
 		if err != nil {
 			return nil, nil, err
 		}
-		return jobResult(j), nil, nil
+		return jobResult(j, in.IncludeImages), nil, nil
 	})
 
 	mcp.AddTool(srv, &mcp.Tool{
@@ -393,7 +422,7 @@ func newMCPServer(e *Engine, version string) *mcp.Server {
 		if err != nil {
 			return nil, nil, err
 		}
-		return jobResult(j), nil, nil
+		return jobResult(j, boolPtr(false)), nil, nil
 	})
 
 	mcp.AddTool(srv, &mcp.Tool{

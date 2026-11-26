@@ -541,7 +541,7 @@ func listImages(dir string, notBefore time.Time) []string {
 	var names []string
 	for _, ent := range entries {
 		name := ent.Name()
-		if ent.IsDir() || !imageExts[strings.ToLower(filepath.Ext(name))] || strings.Contains(name, ".preview.") {
+		if ent.IsDir() || !imageExts[strings.ToLower(filepath.Ext(name))] || strings.Contains(name, ".preview.") || strings.Contains(name, ".thumb.") {
 			continue
 		}
 		if !notBefore.IsZero() {
