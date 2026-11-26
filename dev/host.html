@@ -1,0 +1,73 @@
+<!doctype html>
+<!-- A minimal MCP Apps host for looking at the card without a chat client.
+     Start the server with DARKROOM_DEV_HOST=1 and open, on the local listener:
+       /dev/host?tool=show_images&args={}&theme=dark
+     hold=1 sends the tool input but never the result, to see the waiting state. -->
+<meta charset="utf-8">
+<title>darkroom card host</title>
+<style>
+  body { margin: 0; padding: 24px; font: 14px system-ui; }
+  body.dark { background: #1f1e1d; color: #eee; }
+  body.light { background: #fff; color: #111; }
+  .card { max-width: 760px; margin: 0 auto; border: 1px solid #8884; border-radius: 12px; overflow: hidden; }
+  iframe { display: block; width: 100%; border: 0; height: 120px; }
+</style>
+<body>
+<div class="card"><iframe id="f" sandbox="allow-scripts"></iframe></div>
+<pre id="log" style="max-width:760px;margin:16px auto;font-size:11px;opacity:.7;white-space:pre-wrap"></pre>
+<script type="module">
+const q = new URLSearchParams(location.search);
+const server = location.origin;
+const tool = q.get("tool") || "show_images";
+const args = JSON.parse(q.get("args") || "{}");
+const theme = q.get("theme") || "light";
+document.body.className = theme;
+const f = document.getElementById("f");
+
+let n = 0;
+async function rpc(method, params) {
+  const r = await fetch(server + "/mcp", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream" },
+    body: JSON.stringify({ jsonrpc: "2.0", id: ++n, method, params }),
+  });
+  const text = await r.text();
+  const line = text.split("\n").find((l) => l.startsWith("data: "));
+  const msg = JSON.parse(line ? line.slice(6) : text);
+  if (msg.error) throw new Error(msg.error.message);
+  return msg.result;
+}
+
+const tools = (await rpc("tools/list", {})).tools;
+const uri = tools.find((t) => t.name === tool)._meta.ui.resourceUri;
+f.srcdoc = (await rpc("resources/read", { uri })).contents[0].text;
+
+const send = (m) => f.contentWindow.postMessage({ jsonrpc: "2.0", ...m }, "*");
+window.addEventListener("message", async (ev) => {
+  if (ev.source !== f.contentWindow) return;
+  const m = ev.data;
+  if (!m || m.jsonrpc !== "2.0" || !m.method) return;
+  if (q.get("log")) document.getElementById("log").textContent += "view -> " + m.method + " " + JSON.stringify(m.params || {}).slice(0, 140) + "\n";
+  try {
+    if (m.method === "ui/initialize") {
+      send({ id: m.id, result: { protocolVersion: "2026-01-26", hostInfo: { name: "dev-host", version: "0" },
+        hostCapabilities: { openLinks: {} }, hostContext: { theme, displayMode: "inline" } } });
+    } else if (m.method === "ui/notifications/initialized") {
+      send({ method: "ui/notifications/tool-input", params: { arguments: args } });
+      if (!q.get("hold")) send({ method: "ui/notifications/tool-result", params: await rpc("tools/call", { name: tool, arguments: args }) });
+    } else if (m.method === "ui/notifications/size-changed") {
+      f.style.height = m.params.height + "px";
+    } else if (m.method === "tools/call") {
+      send({ id: m.id, result: await rpc("tools/call", m.params) });
+    } else if (m.method === "ui/open-link") {
+      window.open(m.params.url, "_blank", "noopener");
+      send({ id: m.id, result: {} });
+    } else if (m.id !== undefined) {
+      console.log("view ->", m.method, m.params);
+      send({ id: m.id, result: {} });
+    }
+  } catch (err) {
+    if (m.id !== undefined) send({ id: m.id, error: { code: -32000, message: String(err.message || err) } });
+  }
+});
+</script>

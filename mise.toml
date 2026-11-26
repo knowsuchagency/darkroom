@@ -1,0 +1,19 @@
+# Go runs inside the isb sandbox (isb.yaml), never on the host: `isb up -d` first.
+
+[tasks.build]
+description = "Vet, test and build bin/darkroom in the sandbox"
+run = '''
+isb exec darkroom-dev -- bash -lc 'cd ~/darkroom && mise exec -- go vet ./... && mise exec -- go test ./... && \
+  CGO_ENABLED=0 mise exec -- go build -trimpath -ldflags "-s -w -X main.version=$(cat VERSION)" -o bin/darkroom .'
+'''
+
+[tasks.install]
+description = "Build, copy the binary to ~/.local/bin and restart the service"
+depends = ["build"]
+run = '''
+install -m 755 bin/darkroom ~/.local/bin/darkroom.new && mv ~/.local/bin/darkroom.new ~/.local/bin/darkroom
+install -D -m 644 darkroom.service ~/.config/systemd/user/darkroom.service
+systemctl --user daemon-reload
+systemctl --user enable darkroom.service
+systemctl --user restart darkroom.service
+'''

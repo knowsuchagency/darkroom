@@ -1,0 +1,524 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Darkroom</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: var(--color-background-primary, light-dark(#fbfaf7, #171716));
+    --bg2: var(--color-background-secondary, light-dark(#f0eee8, #232321));
+    --fg: var(--color-text-primary, light-dark(#1b1a17, #eceae4));
+    --fg2: var(--color-text-secondary, light-dark(#62605a, #a5a299));
+    --fg3: var(--color-text-tertiary, light-dark(#8d8a82, #7d7a72));
+    --line: var(--color-border-secondary, light-dark(#dfdcd3, #383734));
+    --danger: var(--color-text-danger, light-dark(#a8261c, #f08a80));
+    --ring: var(--color-ring-primary, light-dark(#2a6fdb, #7fb0ff));
+    /* The one accent: safelight amber, used only while something is developing. */
+    --safelight: light-dark(#b4560f, #f0a155);
+    --r: var(--border-radius-md, 8px);
+    --sans: var(--font-sans, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif);
+    --mono: var(--font-mono, ui-monospace, "SF Mono", Menlo, Consolas, monospace);
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; }
+  body {
+    font: 14px/1.45 var(--sans);
+    color: var(--fg);
+    background: transparent;
+    -webkit-font-smoothing: antialiased;
+  }
+  body.standalone { background: var(--bg); min-height: 100vh; }
+  #app { padding: 14px; max-width: 1280px; margin: 0 auto; }
+  body.standalone #app { padding: 28px 24px 56px; }
+
+  .mono { font-family: var(--mono); font-size: 12px; letter-spacing: .01em; }
+  button, a.btn {
+    font: inherit; color: inherit; background: none; border: 0; padding: 0; margin: 0;
+    cursor: pointer; text-decoration: none;
+  }
+  :focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; border-radius: 4px; }
+
+  header.top { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; margin-bottom: 14px; }
+  header.top h1 { font-size: 15px; font-weight: 600; margin: 0; text-wrap: balance; }
+  body.standalone header.top h1 { font-size: 20px; }
+  header.top .meta { color: var(--fg3); }
+  header.top .sp { flex: 1; }
+  button.chip, a.chip {
+    display: inline-flex; align-items: center; gap: 6px; padding: 3px 9px;
+    border: 1px solid var(--line); border-radius: 999px; color: var(--fg2); font-size: 12px;
+    white-space: nowrap;
+  }
+  button.chip:hover, a.chip:hover { color: var(--fg); border-color: var(--fg3); }
+
+  section.job { padding: 14px 0 6px; border-top: 1px solid var(--line); }
+  section.job:first-of-type { border-top: 0; padding-top: 0; }
+  .jobhead { display: flex; align-items: baseline; gap: 10px; margin-bottom: 4px; }
+  .turn { font-family: var(--mono); font-size: 12px; color: var(--fg3); text-transform: uppercase; letter-spacing: .06em; }
+  .state { font-size: 12px; color: var(--fg2); font-variant-numeric: tabular-nums; }
+  .state.running { color: var(--safelight); }
+  .state.running::before {
+    content: ""; display: inline-block; width: 7px; height: 7px; border-radius: 50%;
+    background: var(--safelight); margin-right: 6px; animation: pulse 1.6s ease-in-out infinite;
+  }
+  .state.failed { color: var(--danger); }
+  .prompt {
+    margin: 0 0 10px; color: var(--fg); max-width: 78ch;
+    display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden;
+    cursor: pointer;
+  }
+  .prompt.open { -webkit-line-clamp: unset; white-space: pre-wrap; }
+  .note { margin: 8px 0 0; color: var(--fg2); font-size: 13px; max-width: 78ch; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .note.err { color: var(--danger); }
+  .note b { font-weight: 600; }
+
+  .sheet { display: grid; gap: 12px; align-items: start; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); }
+  .sheet.n1 { grid-template-columns: minmax(0, 520px); }
+  .sheet.n2 { grid-template-columns: repeat(2, minmax(0, 1fr)); max-width: 900px; }
+  @media (max-width: 420px) { .sheet, .sheet.n2 { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; } }
+
+  .frame { display: block; width: 100%; text-align: left; }
+  .frame .pic {
+    display: block; width: 100%; background: var(--bg2); border-radius: var(--r); overflow: hidden;
+    border: 1px solid var(--line); position: relative;
+  }
+  .frame img { display: block; width: 100%; height: 100%; object-fit: cover; opacity: 0; transition: opacity .35s ease; }
+  .frame img.in { opacity: 1; }
+  button.frame:hover .pic { border-color: var(--fg3); }
+  .frame .cap { display: flex; justify-content: space-between; gap: 8px; padding: 5px 2px 0; color: var(--fg3); }
+  .frame .cap .id { color: var(--fg2); }
+  .developing .pic::after {
+    content: ""; position: absolute; inset: 0;
+    background: linear-gradient(100deg, transparent 30%, color-mix(in srgb, var(--safelight) 16%, transparent) 50%, transparent 70%);
+    background-size: 220% 100%; animation: sweep 2.4s linear infinite;
+  }
+  @keyframes sweep { from { background-position: 120% 0; } to { background-position: -120% 0; } }
+  @keyframes pulse { 50% { opacity: .35; } }
+  @media (prefers-reduced-motion: reduce) {
+    .developing .pic::after, .state.running::before { animation: none; }
+    .frame img { transition: none; }
+  }
+
+  .stagebar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 10px; color: var(--fg2); }
+  .stagebar .sp { flex: 1; }
+  .stagepic { display: grid; grid-template-columns: 36px minmax(0, 1fr) 36px; align-items: center; gap: 6px; }
+  .stagepic .hold {
+    background: var(--bg2); border: 1px solid var(--line); border-radius: var(--r); overflow: hidden;
+    display: flex; justify-content: center; min-height: 200px;
+  }
+  .stagepic img { display: block; max-width: 100%; max-height: 640px; object-fit: contain; }
+  body.standalone .stagepic img { max-height: calc(100vh - 230px); }
+  .nav {
+    width: 36px; height: 36px; border-radius: 50%; border: 1px solid var(--line); color: var(--fg2);
+    display: grid; place-items: center; font-size: 16px; line-height: 1;
+  }
+  .nav:hover:not(:disabled) { color: var(--fg); border-color: var(--fg3); }
+  .nav:disabled { opacity: .3; cursor: default; }
+  .strip { display: flex; gap: 6px; overflow-x: auto; padding: 10px 42px 2px; }
+  .strip button { flex: 0 0 auto; height: 52px; border-radius: 5px; overflow: hidden; border: 1px solid var(--line); opacity: .55; background: var(--bg2); }
+  .strip button[aria-current="true"] { opacity: 1; border-color: var(--fg); }
+  .strip button:hover { opacity: 1; }
+  .strip img { display: block; height: 100%; width: auto; }
+
+  .empty { color: var(--fg2); padding: 6px 0; }
+</style>
+</head>
+<body>
+<main id="app"><p class="empty">Waiting for the request…</p></main>
+<script>
+(() => {
+  "use strict";
+  const embedded = window.parent !== window;
+  const app = document.getElementById("app");
+  if (!embedded) document.body.classList.add("standalone");
+
+  const S = {
+    title: "", sessionId: "", galleryUrl: "",
+    jobs: new Map(),      // job_id -> job (+ _at: when we last heard, + _watched)
+    order: [],            // job ids, in display order
+    srcs: new Map(),      // image id -> src (data: URI in a host, a /files URL in a browser)
+    open: null,           // image id shown large
+    message: "",          // an error to show in place of everything
+    pendingArgs: null,    // tool input seen before any result
+    expanded: new Set(),  // job ids whose prompt is unclamped
+    copied: null,
+  };
+
+  // ---- host bridge: JSON-RPC 2.0 over postMessage (MCP Apps) ----
+  let nextId = 1;
+  const pending = new Map();
+  const post = (msg) => window.parent.postMessage(msg, "*");
+  const request = (method, params) => new Promise((resolve, reject) => {
+    const id = nextId++;
+    pending.set(id, { resolve, reject });
+    post({ jsonrpc: "2.0", id, method, params });
+  });
+  const notify = (method, params) => post({ jsonrpc: "2.0", method, params: params || {} });
+
+  function applyHostContext(ctx) {
+    if (!ctx) return;
+    if (ctx.theme === "light" || ctx.theme === "dark") document.documentElement.style.colorScheme = ctx.theme;
+    const vars = ctx.styles && ctx.styles.variables;
+    if (vars) for (const [k, v] of Object.entries(vars)) {
+      if (typeof v === "string" && k.startsWith("--")) document.documentElement.style.setProperty(k, v);
+    }
+  }
+
+  if (embedded) {
+    window.addEventListener("message", (ev) => {
+      if (ev.source !== window.parent) return;
+      const m = ev.data;
+      if (!m || m.jsonrpc !== "2.0") return;
+      if (m.method === undefined) {
+        const p = pending.get(m.id);
+        if (!p) return;
+        pending.delete(m.id);
+        if (m.error) p.reject(new Error(m.error.message || "request failed")); else p.resolve(m.result);
+        return;
+      }
+      switch (m.method) {
+        case "ui/notifications/tool-input":
+          S.pendingArgs = (m.params && m.params.arguments) || {};
+          render();
+          break;
+        case "ui/notifications/tool-result":
+          takeResult(m.params || {});
+          break;
+        case "ui/notifications/tool-cancelled":
+          if (!S.order.length) { S.message = "The request was cancelled."; render(); }
+          break;
+        case "ui/notifications/host-context-changed":
+          applyHostContext(m.params);
+          break;
+      }
+      // Requests (ui/resource-teardown, ping) want an answer.
+      if (m.id !== undefined) post({ jsonrpc: "2.0", id: m.id, result: {} });
+    });
+
+    request("ui/initialize", {
+      protocolVersion: "2026-01-26",
+      appInfo: { name: "darkroom", version: "1" },
+      appCapabilities: {},
+    }).then((res) => {
+      applyHostContext(res && res.hostContext);
+      notify("ui/notifications/initialized");
+      reportSize();
+    }).catch(() => {});
+
+    let lastH = 0;
+    const reportSize = () => {
+      const r = document.documentElement.getBoundingClientRect();
+      const h = Math.ceil(r.height);
+      if (h === lastH) return;
+      lastH = h;
+      notify("ui/notifications/size-changed", { width: Math.ceil(r.width), height: h });
+    };
+    new ResizeObserver(reportSize).observe(document.documentElement);
+  }
+
+  const callTool = (name, args) => request("tools/call", { name, arguments: args });
+
+  function resultText(res) {
+    return ((res && res.content) || []).filter((c) => c.type === "text").map((c) => c.text).join("\n").trim();
+  }
+
+  function takeResult(res) {
+    const view = res.structuredContent;
+    if (res.isError || !view || !Array.isArray(view.jobs)) {
+      S.message = resultText(res) || "The tool returned nothing to show.";
+      render();
+      return;
+    }
+    S.message = "";
+    setView(view);
+  }
+
+  // ---- state ----
+  const terminal = (j) => j.state === "done" || j.state === "failed" || j.state === "cancelled";
+
+  function setView(view) {
+    S.title = view.title || S.title;
+    S.sessionId = view.session_id || S.sessionId;
+    S.galleryUrl = view.gallery_url || S.galleryUrl;
+    S.pendingArgs = null;
+    const ids = view.jobs.map((j) => j.job_id);
+    for (const id of S.order) if (!ids.includes(id)) S.jobs.delete(id);
+    S.order = ids;
+    for (const j of view.jobs) upsert(j);
+    render();
+  }
+
+  function upsert(j) {
+    const prev = S.jobs.get(j.job_id);
+    j._at = Date.now();
+    j._watched = prev ? prev._watched : false;
+    S.jobs.set(j.job_id, j);
+    for (const img of j.images) loadImage(img);
+    if (!terminal(j) && !j._watched) { j._watched = true; watch(j.job_id); }
+    if (terminal(j) && prev && !terminal(prev)) tellModel(j);
+  }
+
+  async function watch(jobId) {
+    let misses = 0;
+    while (S.jobs.has(jobId) && !terminal(S.jobs.get(jobId))) {
+      try {
+        let j;
+        if (embedded) {
+          const res = await callTool("wait_for_job", { job_id: jobId, wait_seconds: 25 });
+          j = res && res.structuredContent && res.structuredContent.jobs && res.structuredContent.jobs[0];
+          if (!j) throw new Error(resultText(res) || "no job in the reply");
+        } else {
+          const r = await fetch("/api/jobs/" + encodeURIComponent(jobId) + "?wait=25");
+          if (!r.ok) throw new Error("HTTP " + r.status);
+          j = await r.json();
+        }
+        misses = 0;
+        if (S.jobs.has(jobId)) { upsert(j); render(); }
+      } catch (err) {
+        if (++misses >= 6) {
+          const j = S.jobs.get(jobId);
+          if (j) { j._lost = "Lost touch with the server. The job may still finish; ask for it again later."; render(); }
+          return;
+        }
+        await new Promise((r) => setTimeout(r, 2500 * misses));
+      }
+    }
+  }
+
+  // After a job this card watched finishes, hand the outcome to the model so
+  // it does not have to ask.
+  function tellModel(j) {
+    if (!embedded) return;
+    const ids = j.images.map((i) => i.id).join(", ");
+    const text = j.state === "done"
+      ? `darkroom job ${j.job_id} finished with ${j.images.length} image(s): ${ids}.`
+      : `darkroom job ${j.job_id} ended as ${j.state}. ${j.error || ""}`.trim();
+    request("ui/update-model-context", { content: [{ type: "text", text }] }).catch(() => {});
+  }
+
+  // ---- images ----
+  const queue = [];
+  let active = 0;
+  function loadImage(img) {
+    if (S.srcs.has(img.id)) return;
+    if (!embedded) { S.srcs.set(img.id, "/files/" + img.id + "?v=preview"); return; }
+    S.srcs.set(img.id, "");
+    queue.push(img.id);
+    pump();
+  }
+  function pump() {
+    while (active < 3 && queue.length) {
+      const id = queue.shift();
+      active++;
+      callTool("get_image", { image_id: id, variant: "preview" }).then((res) => {
+        const c = ((res && res.content) || []).find((c) => c.type === "image");
+        if (c) S.srcs.set(id, "data:" + c.mimeType + ";base64," + c.data); else S.srcs.set(id, "error");
+      }).catch(() => S.srcs.set(id, "error")).finally(() => { active--; paintImage(id); pump(); });
+    }
+  }
+  // Fill an image in place, so one arriving does not redraw the others.
+  function paintImage(id) {
+    const src = S.srcs.get(id);
+    for (const el of app.querySelectorAll('img[data-img="' + id + '"]')) {
+      if (src && src !== "error" && el.getAttribute("src") !== src) el.src = src;
+    }
+  }
+
+  // ---- rendering ----
+  const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  const clock = (s) => Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0");
+  const size = (n) => n >= 1048576 ? (n / 1048576).toFixed(1) + " MB" : Math.ceil(n / 1024) + " KB";
+  const kind = (m) => (m || "").replace("image/", "").toUpperCase();
+
+  function ratio(j) {
+    let m;
+    if (j.size && (m = /^(\d+)x(\d+)$/.exec(j.size))) return m[1] + " / " + m[2];
+    if (j.aspect_ratio && (m = /^(\d+):(\d+)$/.exec(j.aspect_ratio))) return m[1] + " / " + m[2];
+    return "1 / 1";
+  }
+
+  function elapsedNow(j) {
+    return terminal(j) ? j.elapsed_seconds : j.elapsed_seconds + Math.floor((Date.now() - j._at) / 1000);
+  }
+
+  function stateLabel(j) {
+    switch (j.state) {
+      case "queued": return "Starting Codex " + clock(elapsedNow(j));
+      case "running": return "Developing " + clock(elapsedNow(j));
+      case "done": return j.images.length + (j.images.length === 1 ? " image" : " images") + " · " + clock(j.elapsed_seconds);
+      case "cancelled": return "Cancelled";
+      default: return "Failed";
+    }
+  }
+
+  function imgTag(img, cls) {
+    const src = S.srcs.get(img.id);
+    const has = src && src !== "error";
+    return `<img data-img="${esc(img.id)}" class="${cls || ""}" alt="Image ${esc(img.id)}"${has ? ` src="${esc(src)}"` : ""} onload="this.classList.add('in')">`;
+  }
+
+  function allImages() {
+    const out = [];
+    for (const id of S.order) { const j = S.jobs.get(id); if (j) for (const img of j.images) out.push(img); }
+    return out;
+  }
+
+  function renderJob(j) {
+    const running = !terminal(j);
+    const n = running ? Math.max(j.count || 1, j.images.length) : j.images.length;
+    let frames = "";
+    j.images.forEach((img, i) => {
+      frames += `<button class="frame" data-open="${esc(img.id)}" aria-label="Open image ${i + 1} of turn ${j.turn}">
+        <span class="pic" style="aspect-ratio:${img.width} / ${img.height}">${imgTag(img)}</span>
+        <span class="cap mono"><span class="id">${esc(img.id)}</span><span>${img.width}×${img.height}</span></span></button>`;
+    });
+    if (running) for (let i = j.images.length; i < n; i++) {
+      frames += `<div class="frame developing" aria-hidden="true"><span class="pic" style="aspect-ratio:${ratio(j)}"></span>
+        <span class="cap mono"><span>${String(i + 1).padStart(2, "0")}</span><span></span></span></div>`;
+    }
+    const cls = running ? "running" : j.state === "failed" ? "failed" : "";
+    let notes = "";
+    if (j._lost) notes += `<p class="note err">${esc(j._lost)}</p>`;
+    if (j.error) notes += `<p class="note err">${esc(j.error)}</p>`;
+    if (j.reply && (j.state !== "done" || S.expanded.has(j.job_id))) notes += `<p class="note"><b>Codex:</b> ${esc(j.reply)}</p>`;
+    return `<section class="job" data-job="${esc(j.job_id)}">
+      <div class="jobhead"><span class="turn">Turn ${j.turn}</span>
+        <span class="state ${cls}" data-timer="${esc(j.job_id)}" role="status">${esc(stateLabel(j))}</span></div>
+      <p class="prompt${S.expanded.has(j.job_id) ? " open" : ""}" data-expand="${esc(j.job_id)}" title="Show the whole prompt">${esc(j.prompt)}</p>
+      ${n ? `<div class="sheet n${Math.min(n, 3)}">${frames}</div>` : ""}${notes}</section>`;
+  }
+
+  function linkFor(img) {
+    if (!embedded) return "/files/" + img.id;
+    return img.url || "";
+  }
+
+  function renderStage(images, at) {
+    const img = images[at];
+    const link = linkFor(img);
+    const strip = images.length > 1 ? `<div class="strip">${images.map((t) =>
+      `<button data-open="${esc(t.id)}" aria-label="Show ${esc(t.id)}" aria-current="${t.id === img.id}">${imgTag(t, "in")}</button>`).join("")}</div>` : "";
+    return `<div class="stagebar">
+        <button class="chip" data-close>← All images</button>
+        <span class="mono">${esc(img.id)}</span>
+        <span>${img.width}×${img.height} · ${kind(img.mime)} · ${size(img.bytes)}</span>
+        <span class="sp"></span>
+        <button class="chip" data-copy="${esc(img.id)}">${S.copied === img.id ? "Copied" : "Copy id"}</button>
+        ${link ? `<a class="chip btn" href="${esc(link)}" data-link="${esc(link)}" target="_blank" rel="noopener">Open original</a>` : ""}
+        ${!embedded ? `<a class="chip btn" href="/files/${esc(img.id)}?download">Download</a>` : ""}
+      </div>
+      <div class="stagepic">
+        <button class="nav" data-nav="-1" aria-label="Previous image"${at === 0 ? " disabled" : ""}>‹</button>
+        <div class="hold">${imgTag(img, "in")}</div>
+        <button class="nav" data-nav="1" aria-label="Next image"${at === images.length - 1 ? " disabled" : ""}>›</button>
+      </div>${strip}`;
+  }
+
+  function render() {
+    if (!embedded) {
+      const want = S.open ? "#" + S.open : "";
+      if (location.hash !== want) history.replaceState(null, "", location.pathname + want);
+    }
+    if (S.message) { app.innerHTML = `<p class="note err">${esc(S.message)}</p>`; return; }
+    if (!S.order.length) {
+      if (S.pendingArgs && S.pendingArgs.prompt) {
+        const a = S.pendingArgs;
+        app.innerHTML = renderJob({ job_id: "pending", turn: "…", state: "queued", prompt: a.prompt, count: a.count || 1,
+          aspect_ratio: a.aspect_ratio, size: a.size, images: [], elapsed_seconds: 0, _at: Date.now() });
+      } else {
+        app.innerHTML = `<p class="empty">Waiting for the request…</p>`;
+      }
+      return;
+    }
+    const images = allImages();
+    const at = S.open ? images.findIndex((i) => i.id === S.open) : -1;
+    if (at >= 0) { app.innerHTML = renderStage(images, at); return; }
+    if (S.open && S.order.every((id) => terminal(S.jobs.get(id)))) S.open = null;
+    const showGallery = embedded && S.galleryUrl && S.sessionId;
+    const head = `<header class="top">
+      ${S.title ? `<h1>${esc(S.title)}</h1>` : ""}
+      ${S.sessionId ? `<span class="meta mono">session ${esc(S.sessionId)}</span>` : ""}
+      <span class="sp"></span>
+      ${showGallery ? `<a class="chip btn" href="${esc(S.galleryUrl)}" data-link="${esc(S.galleryUrl)}" target="_blank" rel="noopener">Open gallery</a>` : ""}
+    </header>`;
+    app.innerHTML = head + S.order.map((id) => renderJob(S.jobs.get(id))).join("");
+  }
+
+  setInterval(() => {
+    for (const el of app.querySelectorAll("[data-timer]")) {
+      const j = S.jobs.get(el.dataset.timer);
+      if (j && !terminal(j)) el.textContent = stateLabel(j);
+    }
+  }, 1000);
+
+  function step(d) {
+    const images = allImages();
+    const at = images.findIndex((i) => i.id === S.open);
+    const to = at + d;
+    if (at < 0 || to < 0 || to >= images.length) return;
+    S.open = images[to].id;
+    render();
+  }
+
+  async function copy(text) {
+    try { await navigator.clipboard.writeText(text); }
+    catch (e) {
+      const t = document.createElement("textarea");
+      t.value = text; t.style.position = "fixed"; t.style.opacity = "0";
+      document.body.appendChild(t); t.select();
+      try { document.execCommand("copy"); } catch (e2) {}
+      t.remove();
+    }
+    S.copied = text; render();
+    setTimeout(() => { if (S.copied === text) { S.copied = null; render(); } }, 1400);
+  }
+
+  app.addEventListener("click", (ev) => {
+    const el = ev.target.closest("[data-open],[data-close],[data-nav],[data-copy],[data-link],[data-expand]");
+    if (!el) return;
+    if (el.dataset.link !== undefined) {
+      if (embedded) { ev.preventDefault(); request("ui/open-link", { url: el.dataset.link }).catch(() => {}); }
+      return;
+    }
+    if (el.dataset.open) { S.open = el.dataset.open; render(); const b = app.querySelector("[data-close]"); if (b) b.focus(); }
+    else if (el.dataset.close !== undefined) { const was = S.open; S.open = null; render(); const b = app.querySelector('[data-open="' + was + '"]'); if (b) b.focus(); }
+    else if (el.dataset.nav) step(Number(el.dataset.nav));
+    else if (el.dataset.copy) copy(el.dataset.copy);
+    else if (el.dataset.expand) { const id = el.dataset.expand; S.expanded.has(id) ? S.expanded.delete(id) : S.expanded.add(id); render(); }
+  });
+
+  document.addEventListener("keydown", (ev) => {
+    if (!S.open) return;
+    if (ev.key === "Escape") { S.open = null; render(); }
+    else if (ev.key === "ArrowLeft") step(-1);
+    else if (ev.key === "ArrowRight") step(1);
+  });
+
+  // ---- in a browser: /s/<session> ----
+  if (!embedded) {
+    const sid = location.pathname.split("/").filter(Boolean).pop();
+    // #<image id> opens that image, so one image of a gallery can be linked.
+    if (location.hash.length > 1) S.open = decodeURIComponent(location.hash.slice(1));
+    const refresh = async () => {
+      if (document.hidden) return;
+      try {
+        const r = await fetch("/api/sessions/" + encodeURIComponent(sid));
+        if (!r.ok) throw new Error(r.status === 404 ? "This session does not exist." : "The server answered " + r.status + ".");
+        const view = await r.json();
+        // Redraw only when something changed, so an open image is not disturbed.
+        const sig = JSON.stringify(view.jobs.map((j) => [j.job_id, j.state, j.images.length]));
+        if (sig !== refresh.sig) { refresh.sig = sig; setView(view); }
+        if (view.title) document.title = view.title + " · Darkroom";
+      } catch (err) {
+        if (!S.order.length) { S.message = err.message; render(); }
+      }
+    };
+    refresh();
+    setInterval(refresh, 8000);
+    document.addEventListener("visibilitychange", refresh);
+  }
+})();
+</script>
+</body>
+</html>

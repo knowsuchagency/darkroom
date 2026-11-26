@@ -1,0 +1,24 @@
+# The build sandbox: `isb up -d`, then `mise run build` / `mise run test`.
+# Third-party Go modules are fetched and compiled in here, not on the host.
+# Only this directory is mounted.
+name: darkroom
+
+services:
+  dev:
+    container_name: darkroom-dev
+    image: dev-base
+    idmap: auto
+    cpus: 8
+    mem_limit: 8g
+    labels:
+      owner: darkroom-dev
+    volumes:
+      - ".:/home/dev/darkroom:device=src"
+    ready:
+      - running
+      - default_route
+      - user_exists: dev
+      - path_writable: /home/dev/darkroom
+    ready_timeout: 60s
+    user: dev
+    working_dir: /home/dev/darkroom
