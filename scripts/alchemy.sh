@@ -1,7 +1,9 @@
 #!/bin/bash
-# Runs `alchemy <args>` in the dev sandbox against the host's isb daemon.
-# The API token comes from 1Password for this one command and reaches the
-# sandbox only as that command's environment.
+# Runs `alchemy <args>` in the dev sandbox against the isb daemon, through its
+# public hostname. The daemon sits behind Cloudflare Access, so a deploy needs
+# two credentials: an Access service token to get past Access, and an isb API
+# token that says what it may do. Both come from 1Password for this one
+# command and reach the sandbox only as that command's environment.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -13,13 +15,17 @@ set +a
 # this shell's environment the dev sandbox itself would be created in the org.
 org=${ISB_ORG:-default}
 unset ISB_ORG
-export DARKROOM_IMAGE ISB_URL ISB_TOKEN
+vault=op://titan/a6a2t5ez6pao5zzwmvbea4tbyu
+export DARKROOM_IMAGE ISB_URL ISB_TOKEN CF_ACCESS_CLIENT_ID CF_ACCESS_CLIENT_SECRET
 DARKROOM_IMAGE=$(cat .image)
-ISB_URL=http://127.0.0.1:8192
-ISB_TOKEN=${ISB_TOKEN:-op://titan/a6a2t5ez6pao5zzwmvbea4tbyu/ISB_TOKEN_DARKROOM}
+ISB_URL=${ISB_URL:-https://isb.orangecountyai.com}
+ISB_TOKEN=${ISB_TOKEN:-$vault/ISB_TOKEN_DARKROOM}
+CF_ACCESS_CLIENT_ID=${CF_ACCESS_CLIENT_ID:-$vault/DARKROOM_CF_ACCESS_CLIENT_ID}
+CF_ACCESS_CLIENT_SECRET=${CF_ACCESS_CLIENT_SECRET:-$vault/DARKROOM_CF_ACCESS_CLIENT_SECRET}
 
 pass=(-e "ISB_ORG=$org")
-for name in DARKROOM_IMAGE ISB_URL ISB_TOKEN ACCESS_TEAM ACCESS_AUD PUBLIC_URL ACCESS_PORT CODEX_AUTH CODEX_MODEL CODEX_EFFORT; do
+for name in DARKROOM_IMAGE ISB_URL ISB_TOKEN CF_ACCESS_CLIENT_ID CF_ACCESS_CLIENT_SECRET \
+  ACCESS_TEAM ACCESS_AUD PUBLIC_URL ACCESS_PORT CODEX_AUTH CODEX_MODEL CODEX_EFFORT; do
   pass+=(-e "$name")
 done
 

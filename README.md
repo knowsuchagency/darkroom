@@ -103,8 +103,11 @@ darkroom runs as the isb stack `darkroom` in the org `default`, one container bu
 
 Codex rewrites `auth.json` in place when it refreshes its token, so the host and the container
 always hold the same login. A copy would go stale, and its next refresh would log the other side
-out. The mount needs the file's directory among the org's bind roots:
-`isb org create default --bind-root ~/.codex`.
+out. Mounting it takes two settings on the host, both naming the file's directory:
+
+- the org's bind roots: `isb org create default --bind-root ~/.codex`,
+- the daemon's, for deploys that arrive over its API: `ISB_SERVE_BIND_ROOTS` in
+  `~/.config/isb/serve.env`.
 
 Codex runs with `DARKROOM_CODEX_SANDBOX=none`, since the container is its sandbox. herdr's Codex
 integration is installed at start; it is how herdr learns each conversation's id.
@@ -118,10 +121,16 @@ mise run logs
 ```
 
 `mise run deploy` builds `registry:darkroom:<VERSION>` and deploys it by digest, so an unchanged
-image restarts nothing. Settings are in `deploy.env`. The deploy token is the 1Password key
-`ISB_TOKEN_DARKROOM` (an isb token for the org, scoped to the stack, project, environment and secret
-tools), read by `scripts/alchemy.sh` for that one command. Alchemy's state is `.alchemy/` in this
+image restarts nothing. Settings are in `deploy.env`. Alchemy's state is `.alchemy/` in this
 checkout. Undo a deploy with `isb --org default stack rollback darkroom`.
+
+The deploy talks to isb at its public hostname, which is behind Cloudflare Access, so it carries two
+credentials. `scripts/alchemy.sh` reads both from 1Password for that one command:
+
+| 1Password key | What it is |
+|---|---|
+| `ISB_TOKEN_DARKROOM` | An isb API token for the org, scoped to the stack, project, environment and secret tools. It decides what the deploy may do. |
+| `DARKROOM_CF_ACCESS_CLIENT_ID`, `DARKROOM_CF_ACCESS_CLIENT_SECRET` | An Access service token that isb's Access application admits. It only gets the request to isb. |
 
 The Cloudflare side is an Access application for the hostname (its AUD tag is `ACCESS_AUD`) and a
 tunnel ingress rule sending the hostname to `http://127.0.0.1:8121`.

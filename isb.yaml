@@ -14,10 +14,6 @@ services:
       owner: darkroom-dev
     volumes:
       - ".:/home/dev/darkroom:device=src"
-    ports:
-      # The host's isb daemon, for `alchemy deploy`: 127.0.0.1:8192 in here is
-      # 127.0.0.1:8192 on the host.
-      - {name: isbd, bind: guest, listen: 8192, connect: 8192}
     ready:
       - running
       - default_route
