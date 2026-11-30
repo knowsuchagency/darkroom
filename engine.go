@@ -20,9 +20,8 @@ import (
 type Config struct {
 	DataDir    string
 	CodexHome  string
-	Workspace  string // herdr workspace label that holds every session's tab
 	PublicURL  string // https origin the access listener is reached at, or ""
-	MaxLive    int    // Codex panes open at once
+	MaxLive    int    // Codex terminals open at once
 	IdleTTL    time.Duration
 	JobTimeout time.Duration
 
@@ -34,22 +33,22 @@ type Config struct {
 	CodexEffort  string
 }
 
-// Engine owns the sessions: their directories, their Codex panes in herdr and
+// Engine owns the sessions: their directories, their Codex terminals in hc and
 // the jobs running in them. Everything it remembers is on disk, so a restart
 // picks up where it stopped.
 type Engine struct {
 	cfg Config
-	h   *Herdr
+	h   *HC
 	log *slog.Logger
 
 	mu       sync.Mutex
 	sessions map[string]*Session
 	done     map[string]chan struct{} // job id -> closed when the job ends
 
-	startMu sync.Mutex // one pane is opened or closed at a time
+	startMu sync.Mutex // one terminal is opened or closed at a time
 }
 
-func NewEngine(cfg Config, h *Herdr, log *slog.Logger) (*Engine, error) {
+func NewEngine(cfg Config, h *HC, log *slog.Logger) (*Engine, error) {
 	e := &Engine{cfg: cfg, h: h, log: log, sessions: map[string]*Session{}, done: map[string]chan struct{}{}}
 	if err := e.load(); err != nil {
 		return nil, err
@@ -224,10 +223,10 @@ func (e *Engine) brief(sid string, job *Job, refs []refFile) string {
 	return b.String()
 }
 
-// run opens (or resumes) the session's Codex pane, sends the brief and waits.
+// run opens (or resumes) the session's Codex terminal, sends the brief and waits.
 func (e *Engine) run(sid, jid, brief string) {
 	ctx := context.Background()
-	pane, err := e.ensureLive(ctx, sid)
+	term, err := e.ensureLive(ctx, sid)
 	if err != nil {
 		e.finish(sid, jid, StateFailed, err.Error(), "", nil)
 		return
@@ -248,25 +247,34 @@ func (e *Engine) run(sid, jid, brief string) {
 	e.mu.Unlock()
 
 	text := "Read " + brief + " and do exactly what it says. Raster image generation only: no code, no SVG."
-	info, err := e.h.Prompt(ctx, pane, text, e.cfg.JobTimeout)
-	e.settle(ctx, sid, jid, pane, info, err)
+	turn, err := e.h.Prompt(ctx, term, text, e.cfg.JobTimeout)
+	if err == nil && turn.Reason == "not_started" {
+		// Codex had not gone to work a few seconds after the line went in;
+		// it may still, so follow the turn rather than give up on it.
+		turn, err = e.h.Wait(ctx, term, e.cfg.JobTimeout)
+	}
+	e.settle(ctx, sid, jid, term, turn, err)
 }
 
-// settle turns what herdr said about the finished turn, and what is on disk,
+// settle turns what hc said about the finished turn, and what is on disk,
 // into the job's final state.
-func (e *Engine) settle(ctx context.Context, sid, jid, pane string, info *AgentInfo, err error) {
+func (e *Engine) settle(ctx context.Context, sid, jid, term string, turn *Turn, err error) {
 	problem := ""
 	switch {
-	case err != nil && (herdrCode(err) == "timeout" || errors.Is(err, context.DeadlineExceeded)):
+	case errors.Is(err, context.DeadlineExceeded) || (err == nil && turn != nil && !turn.Ended):
 		problem = fmt.Sprintf("Codex was still working after %s and was interrupted.", e.cfg.JobTimeout)
-		_ = e.h.SendKeys(ctx, pane, "esc")
+		_ = e.h.Interrupt(ctx, term)
 	case err != nil:
 		problem = err.Error()
-	case info != nil && info.Status == "blocked":
+	case turn != nil && turn.Reason == "exit":
+		problem = "Codex exited during the turn."
+	case turn != nil && turn.Status == "blocked":
 		problem = "Codex stopped at a question that cannot be answered from here."
+	case turn != nil && turn.Status == "error":
+		problem = "Codex ended the turn with an error."
 	}
-	if problem != "" && pane != "" {
-		if screen := e.h.Screen(ctx, pane, 12); screen != "" {
+	if problem != "" && term != "" {
+		if screen := e.h.Screen(ctx, term, 12); screen != "" {
 			problem += "\nLast lines of its screen:\n" + screen
 		}
 	}
@@ -277,13 +285,20 @@ func (e *Engine) settle(ctx context.Context, sid, jid, pane string, info *AgentI
 		e.mu.Unlock()
 		return
 	}
-	if info != nil && info.AgentSession.Value != "" {
-		s.CodexID = info.AgentSession.Value
-	}
-	codexID, since, turn, cancelled := s.CodexID, job.StartedAt, job.Turn, job.cancel
+	since, n, cancelled := job.StartedAt, job.Turn, job.cancel
 	e.mu.Unlock()
 
-	images := e.collect(sid, turn, codexID, since)
+	// Codex wrote to the conversation's log during the turn, so only logs
+	// touched since it started need reading.
+	codexID := e.codexConversation(e.sessionDir(sid), since.Add(-time.Minute))
+	e.mu.Lock()
+	if codexID != "" {
+		s.CodexID = codexID
+	}
+	codexID = s.CodexID
+	e.mu.Unlock()
+
+	images := e.collect(sid, n, codexID, since)
 	reply := e.lastReply(codexID, since)
 
 	state := StateDone
@@ -341,13 +356,14 @@ func (e *Engine) codexArgs(dir, codexID string) []string {
 	if codexID != "" {
 		args = append(args, "resume", codexID)
 	}
+	// Without --no-daemon, Codex would hand its commands to a shared
+	// background server running outside the terminal hc watches.
+	args = append(args, "--no-daemon")
 	// Nobody is at the terminal to approve anything, so a refused command goes
 	// back to the model. The trust override stands in for the "do you trust
 	// this directory" screen, which would swallow the prompt.
 	if e.cfg.CodexSandbox == "none" {
-		// The hooks are the ones herdr's Codex integration installs, which is
-		// how herdr learns the conversation id a parked session resumes by.
-		args = append(args, "--dangerously-bypass-approvals-and-sandbox", "--dangerously-bypass-hook-trust")
+		args = append(args, "--dangerously-bypass-approvals-and-sandbox")
 	} else {
 		args = append(args, "-a", "never", "-s", "workspace-write")
 	}
@@ -360,8 +376,9 @@ func (e *Engine) codexArgs(dir, codexID string) []string {
 	return append(args, "-c", fmt.Sprintf("projects.%q.trust_level=%q", dir, "trusted"))
 }
 
-// ensureLive returns the session's Codex pane, opening one when it is parked
-// or its pane has gone away, resuming the Codex conversation when it can.
+// ensureLive returns the session's Codex terminal, opening one when it is
+// parked or its terminal has gone away, resuming the Codex conversation when
+// it can.
 func (e *Engine) ensureLive(ctx context.Context, sid string) (string, error) {
 	e.startMu.Lock()
 	defer e.startMu.Unlock()
@@ -372,43 +389,42 @@ func (e *Engine) ensureLive(ctx context.Context, sid string) (string, error) {
 		e.mu.Unlock()
 		return "", errors.New("session is gone")
 	}
-	pane, tab, codexID, title := s.PaneID, s.TabID, s.CodexID, s.Title
+	term, codexID := s.Terminal, s.CodexID
 	e.mu.Unlock()
 	dir := e.sessionDir(sid)
 
-	if pane != "" {
-		info, err := e.h.Pane(ctx, pane)
-		if err == nil && info.Agent == "codex" && info.Cwd == dir {
-			return pane, nil
+	if term != "" {
+		t, err := e.h.Get(ctx, term)
+		if err == nil && e.ours(sid, t) && t.Running() {
+			return term, nil
 		}
-		if err == nil && info.Cwd == dir {
-			_ = e.h.CloseTab(ctx, tab) // our tab, but Codex has exited
+		if err == nil && e.ours(sid, t) {
+			_ = e.h.Close(ctx, term) // ours, but Codex has exited
 		}
-		e.setPane(sid, "", "")
+		e.setTerminal(sid, "")
 	}
 	if err := e.makeRoom(ctx, sid); err != nil {
 		return "", err
 	}
 
-	label := sid + " " + clip(title, 24)
-	start := func(codexID string) (string, string, error) {
-		pane, tab, err := e.h.NewTab(ctx, e.cfg.Workspace, dir, label)
+	start := func(codexID string) (string, error) {
+		t, err := e.h.Start(ctx, "dr-"+sid, dir, map[string]string{sessionLabel: sid}, e.codexArgs(dir, codexID))
 		if err != nil {
-			return "", "", fmt.Errorf("opening a herdr tab: %w", err)
+			screen := ""
+			if t != nil {
+				screen = e.h.Screen(ctx, t.Address, 12)
+				_ = e.h.Close(ctx, t.Address)
+			}
+			return "", fmt.Errorf("starting Codex: %w\n%s", err, screen)
 		}
-		if _, err := e.h.StartAgent(ctx, "dr-"+sid, pane, e.codexArgs(dir, codexID)); err != nil {
-			screen := e.h.Screen(ctx, pane, 12)
-			_ = e.h.CloseTab(ctx, tab)
-			return "", "", fmt.Errorf("starting Codex: %w\n%s", err, screen)
-		}
-		return pane, tab, nil
+		return t.Address, nil
 	}
-	pane, tab, err := start(codexID)
+	term, err := start(codexID)
 	if err != nil && codexID != "" {
 		// The old conversation would not resume. A fresh one still has every
 		// earlier image on disk, and the brief says where they are.
 		e.log.Warn("codex resume failed, starting fresh", "session", sid, "err", err)
-		pane, tab, err = start("")
+		term, err = start("")
 		if err == nil {
 			e.mu.Lock()
 			if s := e.sessions[sid]; s != nil {
@@ -420,28 +436,37 @@ func (e *Engine) ensureLive(ctx context.Context, sid string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	e.setPane(sid, pane, tab)
-	e.log.Info("session live", "session", sid, "pane", pane, "resumed", codexID != "")
-	return pane, nil
+	e.setTerminal(sid, term)
+	e.log.Info("session live", "session", sid, "terminal", term, "resumed", codexID != "")
+	return term, nil
 }
 
-func (e *Engine) setPane(sid, pane, tab string) {
+// sessionLabel marks the terminals darkroom starts with their session's id.
+const sessionLabel = "darkroom"
+
+// ours reports whether a terminal is the one darkroom started for the
+// session, so darkroom never ends anyone else's.
+func (e *Engine) ours(sid string, t *Terminal) bool {
+	return t.Labels[sessionLabel] == sid && t.Cwd == e.sessionDir(sid)
+}
+
+func (e *Engine) setTerminal(sid, term string) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if s := e.sessions[sid]; s != nil {
-		s.PaneID, s.TabID = pane, tab
+		s.Terminal = term
 		e.save(s)
 	}
 }
 
-// makeRoom parks the idle session used longest ago when every pane is taken.
+// makeRoom parks the idle session used longest ago when every terminal is taken.
 func (e *Engine) makeRoom(ctx context.Context, forSID string) error {
 	for {
 		e.mu.Lock()
 		live := 0
 		var oldest *Session
 		for _, s := range e.sessions {
-			if s.ID == forSID || s.PaneID == "" {
+			if s.ID == forSID || s.Terminal == "" {
 				continue
 			}
 			live++
@@ -454,36 +479,82 @@ func (e *Engine) makeRoom(ctx context.Context, forSID string) error {
 			return nil
 		}
 		if oldest == nil {
-			return fmt.Errorf("all %d Codex panes are busy; wait for a job to finish", e.cfg.MaxLive)
+			return fmt.Errorf("all %d Codex terminals are busy; wait for a job to finish", e.cfg.MaxLive)
 		}
 		e.park(ctx, oldest.ID)
 	}
 }
 
-// park closes a session's tab. The conversation stays in Codex's own history
-// and resumes the next time the session is used. It only ever closes a tab
-// whose pane is still sitting in the session's own directory.
+// park closes a session's terminal. The conversation stays in Codex's own
+// history and resumes the next time the session is used. It only ever closes
+// a terminal darkroom started for that session.
 func (e *Engine) park(ctx context.Context, sid string) {
 	e.mu.Lock()
 	s := e.sessions[sid]
-	if s == nil || s.PaneID == "" {
+	if s == nil || s.Terminal == "" {
 		e.mu.Unlock()
 		return
 	}
-	pane, tab := s.PaneID, s.TabID
+	term, created := s.Terminal, s.CreatedAt
 	e.mu.Unlock()
-	if info, err := e.h.Pane(ctx, pane); err == nil && info.Cwd == e.sessionDir(sid) {
-		if info.AgentSession.Value != "" {
+	if t, err := e.h.Get(ctx, term); err == nil && e.ours(sid, t) {
+		if id := e.codexConversation(e.sessionDir(sid), created); id != "" {
 			e.mu.Lock()
-			s.CodexID = info.AgentSession.Value
+			s.CodexID = id
 			e.mu.Unlock()
 		}
-		if err := e.h.CloseTab(ctx, tab); err != nil {
-			e.log.Warn("closing tab", "session", sid, "err", err)
+		if err := e.h.Close(ctx, term); err != nil {
+			e.log.Warn("closing terminal", "session", sid, "err", err)
 		}
 	}
-	e.setPane(sid, "", "")
+	e.setTerminal(sid, "")
 	e.log.Info("session parked", "session", sid)
+}
+
+// codexConversation finds the id of the Codex conversation that ran in dir:
+// the newest session log written since notBefore whose recorded working
+// directory is dir. Every darkroom session has a directory of its own, so the
+// match is unambiguous.
+func (e *Engine) codexConversation(dir string, notBefore time.Time) string {
+	logs, _ := filepath.Glob(filepath.Join(e.cfg.CodexHome, "sessions", "*", "*", "*", "rollout-*.jsonl"))
+	type entry struct {
+		path string
+		mod  time.Time
+	}
+	var recent []entry
+	for _, p := range logs {
+		if st, err := os.Stat(p); err == nil && !st.ModTime().Before(notBefore) {
+			recent = append(recent, entry{p, st.ModTime()})
+		}
+	}
+	sort.Slice(recent, func(i, j int) bool { return recent[i].mod.After(recent[j].mod) })
+	for _, r := range recent {
+		if id, cwd := sessionMeta(r.path); cwd == dir && id != "" {
+			return id
+		}
+	}
+	return ""
+}
+
+// sessionMeta reads the conversation id and working directory from the first
+// line of a Codex session log.
+func sessionMeta(path string) (id, cwd string) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", ""
+	}
+	defer f.Close()
+	var rec struct {
+		Type    string `json:"type"`
+		Payload struct {
+			ID  string `json:"id"`
+			Cwd string `json:"cwd"`
+		} `json:"payload"`
+	}
+	if json.NewDecoder(io.LimitReader(f, 4<<20)).Decode(&rec) != nil || rec.Type != "session_meta" {
+		return "", ""
+	}
+	return rec.Payload.ID, rec.Payload.Cwd
 }
 
 var imageExts = map[string]bool{".png": true, ".jpg": true, ".jpeg": true, ".webp": true}
@@ -653,17 +724,17 @@ func (e *Engine) Cancel(ctx context.Context, jid string) (*JobView, error) {
 	}
 	job.cancel = true
 	running := job.State == StateRunning
-	pane := e.sessions[job.SessionID].PaneID
+	term := e.sessions[job.SessionID].Terminal
 	e.mu.Unlock()
-	if running && pane != "" {
-		if err := e.h.SendKeys(ctx, pane, "esc"); err != nil {
+	if running && term != "" {
+		if err := e.h.Interrupt(ctx, term); err != nil {
 			return nil, err
 		}
 	}
 	return e.Wait(ctx, jid, 10*time.Second)
 }
 
-// CloseSession ends a session: its pane closes and it takes no more turns.
+// CloseSession ends a session: its terminal closes and it takes no more turns.
 // Its images stay unless deleteFiles is set.
 func (e *Engine) CloseSession(ctx context.Context, sid string, deleteFiles bool) error {
 	e.mu.Lock()
@@ -694,10 +765,10 @@ func (e *Engine) CloseSession(ctx context.Context, sid string, deleteFiles bool)
 }
 
 // Recover runs once at start: a job that was running when the server stopped
-// is followed to its end, since Codex kept working in its pane meanwhile.
+// is followed to its end, since Codex kept working in its terminal meanwhile.
 func (e *Engine) Recover() {
 	e.mu.Lock()
-	type pending struct{ sid, jid, pane string }
+	type pending struct{ sid, jid, term string }
 	var todo []pending
 	for _, s := range e.sessions {
 		for _, j := range s.Jobs {
@@ -707,7 +778,7 @@ func (e *Engine) Recover() {
 				e.save(s)
 			case StateRunning:
 				e.done[j.ID] = make(chan struct{})
-				todo = append(todo, pending{s.ID, j.ID, s.PaneID})
+				todo = append(todo, pending{s.ID, j.ID, s.Terminal})
 			}
 		}
 	}
@@ -715,14 +786,14 @@ func (e *Engine) Recover() {
 	for _, p := range todo {
 		go func() {
 			ctx := context.Background()
-			var info *AgentInfo
+			var turn *Turn
 			var err error
-			if p.pane != "" {
-				if cur, perr := e.h.Pane(ctx, p.pane); perr == nil && cur.Agent == "codex" {
-					info, err = e.h.Wait(ctx, p.pane, e.cfg.JobTimeout)
+			if p.term != "" {
+				if t, gerr := e.h.Get(ctx, p.term); gerr == nil && e.ours(p.sid, t) && t.Running() {
+					turn, err = e.h.Wait(ctx, p.term, e.cfg.JobTimeout)
 				}
 			}
-			e.settle(ctx, p.sid, p.jid, p.pane, info, err)
+			e.settle(ctx, p.sid, p.jid, p.term, turn, err)
 		}()
 	}
 }
@@ -740,7 +811,7 @@ func (e *Engine) Reap(ctx context.Context) {
 		e.mu.Lock()
 		var idle []string
 		for _, s := range e.sessions {
-			if s.PaneID != "" && s.activeJob() == nil && time.Since(s.UsedAt) > e.cfg.IdleTTL {
+			if s.Terminal != "" && s.activeJob() == nil && time.Since(s.UsedAt) > e.cfg.IdleTTL {
 				idle = append(idle, s.ID)
 			}
 		}

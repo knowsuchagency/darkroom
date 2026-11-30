@@ -1,4 +1,4 @@
-# darkroom as an isb stack: one container holding darkroom, herdr's server and
+# darkroom as an isb stack: one container holding darkroom, herdr-core and
 # Codex. Deployed by alchemy.run.ts, which fills the ${VARS}.
 #
 # Codex runs with no sandbox of its own (DARKROOM_CODEX_SANDBOX=none): this

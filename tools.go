@@ -517,10 +517,10 @@ func newMCPServer(e *Engine, version string) *mcp.Server {
 			e.mu.Unlock()
 			return nil, nil, fmt.Errorf("no session %q", in.SessionID)
 		}
-		sv, pane := e.sessionView(s), s.PaneID
+		sv, term := e.sessionView(s), s.Terminal
 		e.mu.Unlock()
-		if in.IncludeScreen && pane != "" {
-			sv.Screen = e.h.Screen(ctx, pane, 30)
+		if in.IncludeScreen && term != "" {
+			sv.Screen = e.h.Screen(ctx, term, 30)
 		}
 		var b strings.Builder
 		fmt.Fprintf(&b, "Session %s %q: %s, %d turn(s), %d image(s).\n", sv.SessionID, sv.Title, sv.Status, sv.Turns, sv.Images)

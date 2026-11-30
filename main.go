@@ -1,5 +1,5 @@
 // darkroom is an MCP server that makes images with the Codex CLI. Each session
-// is an interactive Codex conversation in its own herdr tab; darkroom opens,
+// is an interactive Codex conversation in its own herdr-core terminal; darkroom opens,
 // prompts, parks, resumes and closes those terminals, and serves the results.
 package main
 
@@ -87,7 +87,6 @@ func run() error {
 	cfg := Config{
 		DataDir:   envOr("DARKROOM_DATA", filepath.Join(home, ".local", "share", "darkroom")),
 		CodexHome: envOr("CODEX_HOME", filepath.Join(home, ".codex")),
-		Workspace: envOr("DARKROOM_WORKSPACE", "darkroom"),
 		PublicURL: strings.TrimRight(os.Getenv("DARKROOM_PUBLIC_URL"), "/"),
 		MaxLive:   4,
 
@@ -133,15 +132,15 @@ func run() error {
 		return errors.New("nothing to listen on")
 	}
 
-	herdrBin, err := exec.LookPath(envOr("DARKROOM_HERDR", "herdr"))
+	hcBin, err := exec.LookPath(envOr("DARKROOM_HC", "hc"))
 	if err != nil {
-		return fmt.Errorf("herdr is not on PATH: %w", err)
+		return fmt.Errorf("hc (herdr-core) is not on PATH: %w", err)
 	}
 	if _, err := exec.LookPath("codex"); err != nil {
-		log.Warn("codex is not on this process's PATH; it must be on the PATH of herdr's panes")
+		log.Warn("codex is not on this process's PATH; it must be on the PATH of herdr-core's terminals")
 	}
 
-	engine, err := NewEngine(cfg, &Herdr{Bin: herdrBin}, log)
+	engine, err := NewEngine(cfg, &HC{Bin: hcBin}, log)
 	if err != nil {
 		return err
 	}

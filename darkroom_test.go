@@ -7,11 +7,14 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"math/big"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -147,5 +150,38 @@ func TestBriefAndIDs(t *testing.T) {
 	}
 	if _, err := decodeDataURI("data:image/png,plain"); err == nil {
 		t.Error("a data: URI that is not base64 was accepted")
+	}
+}
+
+func TestCodexConversation(t *testing.T) {
+	home := t.TempDir()
+	day := filepath.Join(home, "sessions", "2026", "11", "30")
+	if err := os.MkdirAll(day, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	write := func(name, id, cwd string, mod time.Time) {
+		line := fmt.Sprintf(`{"type":"session_meta","payload":{"id":%q,"cwd":%q}}`+"\n", id, cwd)
+		p := filepath.Join(day, name)
+		if err := os.WriteFile(p, []byte(line+`{"type":"event_msg"}`+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(p, mod, mod); err != nil {
+			t.Fatal(err)
+		}
+	}
+	now := time.Now()
+	write("rollout-a-old.jsonl", "old", "/data/sessions/s1", now.Add(-time.Hour))
+	write("rollout-b-new.jsonl", "new", "/data/sessions/s1", now.Add(-time.Minute))
+	write("rollout-c-other.jsonl", "other", "/data/sessions/s2", now)
+
+	e := &Engine{cfg: Config{CodexHome: home}}
+	if got := e.codexConversation("/data/sessions/s1", now.Add(-2*time.Hour)); got != "new" {
+		t.Errorf("newest log in the directory: got %q, want new", got)
+	}
+	if got := e.codexConversation("/data/sessions/s1", now.Add(-30*time.Second)); got != "" {
+		t.Errorf("logs older than notBefore count: got %q", got)
+	}
+	if got := e.codexConversation("/data/sessions/s3", time.Time{}); got != "" {
+		t.Errorf("a directory with no log: got %q", got)
 	}
 }

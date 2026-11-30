@@ -1,9 +1,10 @@
 # darkroom
 
 An MCP server that makes and edits raster images with the Codex CLI. Each session is an interactive
-Codex conversation running in its own herdr tab. darkroom opens the tab, starts Codex, sends each
-request as a written brief, waits for it to settle, collects the images, and parks or resumes the
-terminal as needed. Results come back with a card (MCP Apps) that shows the images side by side.
+Codex conversation running in its own [herdr-core](https://herdr.dev/core/) terminal. darkroom starts
+Codex in a terminal, sends each request as a written brief, waits for the turn to end, collects the
+images, and parks or resumes the terminal as needed. Nobody watches these terminals; `hc attach` is
+there for debugging. Results come back with a card (MCP Apps) that shows the images side by side.
 
 ## Tools
 
@@ -24,22 +25,25 @@ written in a prompt is attached as a reference automatically.
 
 1. The request is written to `sessions/<id>/turns/<nnn>/BRIEF.md`: the prompt, the exact output
    paths, reference images by path, and the rules (image tool only, no code or SVG).
-2. If the session has no live pane, darkroom opens a tab in the `darkroom` herdr workspace and starts
-   Codex there, resuming the session's Codex conversation by id when it
-   has one. The directory is trusted with a `-c projects."<dir>".trust_level` override, so Codex
+2. If the session has no live terminal, darkroom starts Codex in a new one (`hc run --bg`, named
+   `dr-<session>`, labelled `darkroom=<session>`, in the session's folder), resuming the session's
+   Codex conversation by id when it has one. Codex runs with `--no-daemon` so its commands stay in
+   that terminal. The directory is trusted with a `-c projects."<dir>".trust_level` override, so Codex
    never opens on its trust screen.
 3. One line is typed into Codex: read the brief and do what it says. Only that line reaches the
    terminal; the caller's text stays in the file.
-4. `herdr agent prompt --wait` returns when Codex settles. darkroom lists the turn's folder (falling
-   back to `~/.codex/generated_images/<conversation>/`), makes a 1536 px preview of each image, and
-   reads Codex's closing message from its session log.
+4. `hc send --wait` returns when the turn ends. Codex reports its own status to herdr-core (OSC
+   7501), so nothing is installed into Codex for this. darkroom finds the conversation's id in
+   Codex's session logs (the newest whose working directory is the session's folder), lists the
+   turn's folder (falling back to `~/.codex/generated_images/<conversation>/`), makes a 1536 px
+   preview of each image, and reads Codex's closing message from that log.
 
 State is `session.json` in each session folder, so a restart loses nothing: a job that was running
-is followed to its end, since Codex kept working in its pane.
+is followed to its end, since Codex kept working in its terminal.
 
-Sessions idle for `DARKROOM_IDLE_TTL` are parked (tab closed). At most `DARKROOM_MAX_LIVE` panes are
+Sessions idle for `DARKROOM_IDLE_TTL` are parked (terminal closed). At most `DARKROOM_MAX_LIVE` terminals are
 open; opening one more parks the idle session used longest ago. A parked session resumes on its next
-turn. darkroom only ever closes a tab whose pane is still in that session's own directory.
+turn. darkroom only ever closes a terminal labelled with that session and sitting in its directory.
 
 ## HTTP
 
@@ -77,8 +81,8 @@ the session folders, Codex's home and the one mounted login file, and nothing el
 | `DARKROOM_ACCESS_TEAM`, `DARKROOM_ACCESS_AUD` | | Zero Trust team name, application AUD tag(s) |
 | `DARKROOM_PUBLIC_URL` | | https origin of the Access hostname |
 | `DARKROOM_DATA` | `~/.local/share/darkroom` | Sessions and images |
-| `DARKROOM_WORKSPACE` | `darkroom` | Label of the herdr workspace holding the tabs |
-| `DARKROOM_MAX_LIVE` | `4` | Codex panes open at once |
+| `DARKROOM_HC` | `hc` | The herdr-core CLI |
+| `DARKROOM_MAX_LIVE` | `4` | Codex terminals open at once |
 | `DARKROOM_IDLE_TTL` | `2h` | Idle time before a session is parked |
 | `DARKROOM_JOB_TIMEOUT` | `20m` | A job still running after this is interrupted |
 | `DARKROOM_CODEX_SANDBOX` | `workspace-write` | `none` runs Codex with no sandbox of its own, for inside a container |
@@ -89,7 +93,7 @@ the session folders, Codex's home and the one mounted login file, and nothing el
 ## Deployment
 
 darkroom runs as the isb stack `darkroom` in the org `default`, one container built from the
-`Dockerfile`: darkroom, herdr's server and the Codex package, started together by
+`Dockerfile`: darkroom, herdr-core (`hc serve`) and the Codex package, started together by
 `deploy/entrypoint.sh`. `deploy/stack.yaml` is the stack and `alchemy.run.ts` deploys it with
 [Alchemy](https://alchemy.run) through isb's provider.
 
@@ -109,8 +113,7 @@ out. Mounting it takes two settings on the host, both naming the file's director
 - the daemon's, for deploys that arrive over its API: `ISB_SERVE_BIND_ROOTS` in
   `~/.config/isb/serve.env`.
 
-Codex runs with `DARKROOM_CODEX_SANDBOX=none`, since the container is its sandbox. herdr's Codex
-integration is installed at start; it is how herdr learns each conversation's id.
+Codex runs with `DARKROOM_CODEX_SANDBOX=none`, since the container is its sandbox.
 
 ```sh
 isb up -d            # the dev sandbox in isb.yaml: Go, bun and Alchemy run in it

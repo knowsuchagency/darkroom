@@ -56,14 +56,14 @@ func (j *Job) terminal() bool {
 	return j.State == StateDone || j.State == StateFailed || j.State == StateCancelled
 }
 
-// Session is one Codex conversation and its directory. The pane is where it
-// runs right now; a session with no pane is parked and resumes on next use.
+// Session is one Codex conversation and its directory. Terminal is the hc
+// terminal it runs in right now; a session with none is parked and resumes on
+// next use.
 type Session struct {
 	ID        string    `json:"id"`
 	Title     string    `json:"title"`
 	CodexID   string    `json:"codex_session_id,omitempty"`
-	PaneID    string    `json:"pane_id,omitempty"`
-	TabID     string    `json:"tab_id,omitempty"`
+	Terminal  string    `json:"terminal,omitempty"`
 	Closed    bool      `json:"closed,omitempty"`
 	CreatedAt time.Time `json:"created_at"`
 	UsedAt    time.Time `json:"used_at"`
@@ -74,7 +74,7 @@ func (s *Session) status() string {
 	switch {
 	case s.Closed:
 		return "closed"
-	case s.PaneID != "":
+	case s.Terminal != "":
 		return "live"
 	default:
 		return "parked"
