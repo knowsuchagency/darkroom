@@ -71,7 +71,10 @@ type Turn struct {
 func (h *HC) run(ctx context.Context, timeout time.Duration, out any, args ...string) error {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, h.Bin, append(args, "--json")...)
+	// --json goes right after the subcommand: anything after `run`'s program
+	// is that program's own arguments.
+	full := append([]string{args[0], "--json"}, args[1:]...)
+	cmd := exec.CommandContext(ctx, h.Bin, full...)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	err := cmd.Run()
