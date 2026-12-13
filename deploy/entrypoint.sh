@@ -1,33 +1,18 @@
-#!/bin/bash
-# Runs herdr-core and darkroom side by side. When either one exits the
-# container exits, and the stack's restart policy brings both back together.
-set -u
-
-mkdir -p "$HOME/.codex" "$HOME/.local/share/darkroom"
-
-if [ ! -s "$HOME/.codex/auth.json" ]; then
-  echo "darkroom: no Codex login at $HOME/.codex/auth.json (the host's file is meant to be mounted there)" >&2
+#!/bin/sh
+set -eu
+umask 077
+state="$HOME/.gemini/antigravity-cli"
+mkdir -p "$state"
+login=/run/secrets/darkroom-agy-login
+if [ ! -s "$login" ]; then
+  echo 'darkroom: missing darkroom-agy-login secret' >&2
   exit 1
 fi
-
-hc serve &
-hc_pid=$!
-for _ in $(seq 1 100); do
-  hc server status >/dev/null 2>&1 && break
-  sleep 0.2
+# A fresh CLI reads the legacy filename before migrating to unified storage.
+# Keep refreshed credentials in the volume; never write back to the host.
+for token in "$state/antigravity-oauth-token" "$state/antigravity-oauth-token-unified"; do
+  if [ ! -s "$token" ] || [ "$login" -nt "$token" ]; then
+    install -m 600 "$login" "$token"
+  fi
 done
-
-darkroom "$@" &
-darkroom_pid=$!
-
-stop() {
-  kill -TERM "$darkroom_pid" 2>/dev/null
-  hc server stop >/dev/null 2>&1 || kill -TERM "$hc_pid" 2>/dev/null
-}
-trap stop TERM INT
-
-wait -n "$hc_pid" "$darkroom_pid"
-code=$?
-stop
-wait
-exit "$code"
+exec darkroom

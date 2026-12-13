@@ -7,7 +7,8 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
-	"fmt"
+	"image"
+	"image/jpeg"
 	"log/slog"
 	"math/big"
 	"net"
@@ -133,7 +134,7 @@ func TestBriefAndIDs(t *testing.T) {
 	b := e.brief("abcdefgh", job, []refFile{{"/data/sessions/abcdefgh/turns/001/01.png", "image abcdefgh-1-1"}})
 	for _, want := range []string{
 		"A red kite.", "Exactly 2 images", "Aspect ratio 16:9", "Exactly 1600x900 pixels",
-		"/data/sessions/abcdefgh/turns/002/01.png", "/data/sessions/abcdefgh/turns/002/02.png",
+		"generate_image", "pass the original file", "image inputs",
 		"/data/sessions/abcdefgh/turns/001/01.png (image abcdefgh-1-1)", "never write code",
 	} {
 		if !strings.Contains(b, want) {
@@ -153,35 +154,70 @@ func TestBriefAndIDs(t *testing.T) {
 	}
 }
 
-func TestCodexConversation(t *testing.T) {
-	home := t.TempDir()
-	day := filepath.Join(home, "sessions", "2026", "11", "30")
-	if err := os.MkdirAll(day, 0o700); err != nil {
+func TestNativeEdit(t *testing.T) {
+	root := t.TempDir()
+	cli := filepath.Join(root, "agy")
+	const id = "aabbccdd-1234-1234-1234-123456789abc"
+	dir := filepath.Join(root, "brain", id)
+	if err := os.MkdirAll(dir, 0700); err != nil {
 		t.Fatal(err)
 	}
-	write := func(name, id, cwd string, mod time.Time) {
-		line := fmt.Sprintf(`{"type":"session_meta","payload":{"id":%q,"cwd":%q}}`+"\n", id, cwd)
-		p := filepath.Join(day, name)
-		if err := os.WriteFile(p, []byte(line+`{"type":"event_msg"}`+"\n"), 0o600); err != nil {
+	f, err := os.Create(filepath.Join(root, "source.jpg"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := jpeg.Encode(f, image.NewGray(image.Rect(0, 0, 64, 80)), nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("FIXTURE", root)
+	script := `#!/bin/sh
+set -eu
+id=` + id + `
+echo '{"event":"init","conversation_id":"'"$id"'"}'
+case "$*" in
+  *"--conversation $id"*"turns/001/01.png"*) name=edited ;;
+  *"turn 1"*) name=original ;;
+  *) exit 1 ;;
+esac
+cp "$FIXTURE/source.jpg" "$FIXTURE/brain/$id/$name.jpg"
+echo '{"event":"result","result":{"status":"SUCCESS","response":"finished"}}'
+`
+	if err := os.WriteFile(cli, []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	cfg := Config{AgyBin: cli, BrainDir: filepath.Join(root, "brain"), DataDir: root, JobTimeout: time.Minute, MaxLive: 1}
+	run := func(req GenerateRequest) *JobView {
+		t.Helper()
+		e, err := NewEngine(cfg, slog.New(slog.DiscardHandler))
+		if err != nil {
 			t.Fatal(err)
 		}
-		if err := os.Chtimes(p, mod, mod); err != nil {
+		j, err := e.Generate(t.Context(), req)
+		if err != nil {
 			t.Fatal(err)
 		}
+		j, err = e.Wait(t.Context(), j.JobID, 5*time.Second)
+		if err != nil || j.State != StateDone || len(j.Images) != 1 || j.Reply != "finished" {
+			t.Fatalf("job: %+v, %v", j, err)
+		}
+		return j
 	}
-	now := time.Now()
-	write("rollout-a-old.jsonl", "old", "/data/sessions/s1", now.Add(-time.Hour))
-	write("rollout-b-new.jsonl", "new", "/data/sessions/s1", now.Add(-time.Minute))
-	write("rollout-c-other.jsonl", "other", "/data/sessions/s2", now)
-
-	e := &Engine{cfg: Config{CodexHome: home}}
-	if got := e.codexConversation("/data/sessions/s1", now.Add(-2*time.Hour)); got != "new" {
-		t.Errorf("newest log in the directory: got %q, want new", got)
+	first := run(GenerateRequest{Prompt: "A kite."})
+	if err := os.Remove(filepath.Join(dir, "original.jpg")); err != nil {
+		t.Fatal(err)
 	}
-	if got := e.codexConversation("/data/sessions/s1", now.Add(-30*time.Second)); got != "" {
-		t.Errorf("logs older than notBefore count: got %q", got)
+	old := filepath.Join(dir, "aaa-old.jpg")
+	if err := os.WriteFile(old, []byte("invalid"), 0600); err != nil {
+		t.Fatal(err)
 	}
-	if got := e.codexConversation("/data/sessions/s3", time.Time{}); got != "" {
-		t.Errorf("a directory with no log: got %q", got)
+	if err := os.Chtimes(old, time.Unix(1, 0), time.Unix(1, 0)); err != nil {
+		t.Fatal(err)
+	}
+	edit := run(GenerateRequest{SessionID: first.SessionID, Prompt: "Make " + first.Images[0].ID + " blue", Size: "48x32"})
+	if img := edit.Images[0]; img.Width != 48 || img.Height != 32 || img.MIME != "image/png" {
+		t.Fatalf("edited image: %+v", img)
 	}
 }

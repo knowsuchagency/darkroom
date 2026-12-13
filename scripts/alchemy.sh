@@ -15,6 +15,10 @@ set +a
 # this shell's environment the dev sandbox itself would be created in the org.
 org=${ISB_ORG:-default}
 unset ISB_ORG
+# Seed once, on deploy only. Never pass the host login to the build sandbox.
+if [[ $1 == deploy ]] && ! isb --org "$org" secret inspect darkroom-agy-login >/dev/null 2>&1; then
+  isb --org "$org" secret create darkroom-agy-login "$AGY_AUTH"
+fi
 vault=op://titan/a6a2t5ez6pao5zzwmvbea4tbyu
 export DARKROOM_IMAGE ISB_URL ISB_TOKEN CF_ACCESS_CLIENT_ID CF_ACCESS_CLIENT_SECRET
 DARKROOM_IMAGE=$(cat .image)
@@ -25,7 +29,7 @@ CF_ACCESS_CLIENT_SECRET=${CF_ACCESS_CLIENT_SECRET:-$vault/DARKROOM_CF_ACCESS_CLI
 
 pass=(-e "ISB_ORG=$org")
 for name in DARKROOM_IMAGE ISB_URL ISB_TOKEN CF_ACCESS_CLIENT_ID CF_ACCESS_CLIENT_SECRET \
-  ACCESS_TEAM ACCESS_AUD PUBLIC_URL ACCESS_PORT CODEX_AUTH CODEX_MODEL CODEX_EFFORT; do
+  ACCESS_TEAM ACCESS_AUD PUBLIC_URL ACCESS_PORT AGY_MODEL AGY_EFFORT; do
   pass+=(-e "$name")
 done
 

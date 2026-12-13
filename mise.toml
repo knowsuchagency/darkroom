@@ -6,7 +6,7 @@ description = "Vet and test in the sandbox"
 run = "isb exec darkroom-dev -- bash -lc 'cd ~/darkroom && mise exec go@1.26 -- go vet ./... && mise exec go@1.26 -- go test ./...'"
 
 [tasks.image]
-description = "Build the image (darkroom, herdr-core and Codex) into isb's registry and note its digest in .image"
+description = "Build darkroom and Antigravity into isb's registry and note the digest in .image"
 run = '''
 set -eu
 tag=$(cat VERSION)

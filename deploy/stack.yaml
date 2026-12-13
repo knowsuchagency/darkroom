@@ -1,13 +1,13 @@
-# darkroom as an isb stack: one container holding darkroom, herdr-core and
-# Codex. Deployed by alchemy.run.ts, which fills the ${VARS}.
-#
-# Codex runs with no sandbox of its own (DARKROOM_CODEX_SANDBOX=none): this
-# container is the sandbox. It sees none of the host but the one file below.
+# Darkroom and Antigravity. Alchemy supplies the variables below.
 name: "${STACK_NAME:-darkroom}"
+
+secrets:
+  darkroom-agy-login:
+    external: true
 
 volumes:
   data: {}   # sessions and images
-  codex: {}  # Codex's own home: its conversations, which a parked session resumes
+  agy: {}    # conversations and native artifacts
 
 services:
   darkroom:
@@ -15,11 +15,7 @@ services:
     idmap: auto
     cpus: "4"
     mem_limit: 6g
-    # The public web on 443 and nothing else: ChatGPT for Codex, and reference
-    # images. No route to titan, the tailnet or the org's other instances.
-    # Needs isb 4.6.2 or later, whose DNS under an egress list answers an AAAA
-    # query with "no such record"; Codex's resolver fails a lookup whose AAAA
-    # query is refused.
+    # Antigravity and reference images, public HTTPS only.
     egress: ["*:443"]
     environment:
       DARKROOM_LISTEN: 127.0.0.1:8120
@@ -29,20 +25,20 @@ services:
       DARKROOM_ACCESS_TEAM: "${ACCESS_TEAM:?}"
       DARKROOM_ACCESS_AUD: "${ACCESS_AUD:?}"
       DARKROOM_PUBLIC_URL: "${PUBLIC_URL:-}"
-      DARKROOM_CODEX_SANDBOX: none
-      DARKROOM_CODEX_MODEL: "${CODEX_MODEL:-}"
-      DARKROOM_CODEX_EFFORT: "${CODEX_EFFORT:-}"
+      DARKROOM_AGY_MODEL: "${AGY_MODEL:-}"
+      DARKROOM_AGY_EFFORT: "${AGY_EFFORT:-}"
       # Under the egress list every name resolves to isb's proxy, which is what
       # keeps reference fetches outside; darkroom's own address check would
       # refuse them all.
       DARKROOM_EGRESS_CONFINED: "1"
     volumes:
       - {source: data, target: /home/dev/.local/share/darkroom, owner: "1000:1000"}
-      - {source: codex, target: /home/dev/.codex, owner: "1000:1000"}
-      # The host's Codex login, shared read-write as one file. Codex rewrites
-      # it in place when it refreshes its token, so host and container always
-      # hold the same token; a copy would go stale and log one of them out.
-      - {type: bind, source: "${CODEX_AUTH:?}", target: /home/dev/.codex/auth.json}
+      - {source: agy, target: /home/dev/.gemini/antigravity-cli, owner: "1000:1000"}
+    secrets:
+      - source: darkroom-agy-login
+        uid: "1000"
+        gid: "1000"
+        mode: 0400
     ports:
       - "127.0.0.1:${ACCESS_PORT:-8121}:8121"
     healthcheck:

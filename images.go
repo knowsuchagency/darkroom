@@ -12,7 +12,7 @@ import (
 	"image/draw"
 	_ "image/gif"
 	"image/jpeg"
-	_ "image/png"
+	"image/png"
 	"io"
 	"net"
 	"net/http"
@@ -105,7 +105,63 @@ type refFile struct {
 	Label string
 }
 
-// ingestRefs resolves each reference to a file Codex can open: an image id of
+func validSize(size string) bool {
+	w, h := dimensions(size)
+	return w > 0 && h > 0 && w*h <= maxPixels
+}
+
+func dimensions(size string) (w, h int) {
+	if sizeRe.MatchString(size) {
+		fmt.Sscanf(size, "%dx%d", &w, &h)
+	}
+	return
+}
+
+// Native artifacts can be JPEG. Normalize them to the gallery's PNG outputs,
+// center-cropping to the requested aspect before scaling, never stretching.
+func savePNG(src, dst, size string) error {
+	w, h, mime, err := describeImage(src)
+	if err != nil {
+		return err
+	}
+	if w <= 0 || h <= 0 || w*h > maxPixels {
+		return errors.New("generated image is too large")
+	}
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	tmp := dst + ".tmp"
+	out, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp)
+	tw, th := dimensions(size)
+	if mime == "image/png" && (size == "" || (tw == w && th == h)) {
+		_, err = io.Copy(out, in)
+	} else {
+		var img image.Image
+		img, _, err = image.Decode(in)
+		if err == nil {
+			if size != "" && (tw != w || th != h) {
+				cw, ch := max(1, min(w, h*tw/th)), max(1, min(h, w*th/tw))
+				crop := image.Rect(0, 0, cw, ch).Add(image.Pt((w-cw)/2, (h-ch)/2))
+				scaled := image.NewRGBA(image.Rect(0, 0, tw, th))
+				xdraw.CatmullRom.Scale(scaled, scaled.Bounds(), img, crop, draw.Src, nil)
+				img = scaled
+			}
+			err = png.Encode(out, img)
+		}
+	}
+	if err = errors.Join(err, out.Close()); err != nil {
+		return err
+	}
+	return os.Rename(tmp, dst)
+}
+
+// ingestRefs resolves each reference to a file Antigravity can open: an image id of
 // this server, a data: URI, or an https URL that is fetched into the session.
 func (e *Engine) ingestRefs(ctx context.Context, sid string, refs []string) ([]refFile, error) {
 	var out []refFile
@@ -116,6 +172,16 @@ func (e *Engine) ingestRefs(ctx context.Context, sid string, refs []string) ([]r
 			path, _, err := e.ImagePath(ref, "full")
 			if err != nil {
 				return nil, err
+			}
+			if !strings.HasPrefix(ref, sid+"-") {
+				data, err := os.ReadFile(path)
+				if err != nil {
+					return nil, err
+				}
+				path, err = e.storeRef(sid, data)
+				if err != nil {
+					return nil, err
+				}
 			}
 			out = append(out, refFile{path, "image " + ref})
 		case strings.HasPrefix(ref, "data:"):

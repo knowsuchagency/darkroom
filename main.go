@@ -1,6 +1,4 @@
-// darkroom is an MCP server that makes images with the Codex CLI. Each session
-// is an interactive Codex conversation in its own herdr-core terminal; darkroom opens,
-// prompts, parks, resumes and closes those terminals, and serves the results.
+// darkroom is an MCP server for Antigravity's native image generation and editing.
 package main
 
 import (
@@ -86,25 +84,21 @@ func run() error {
 	}
 	cfg := Config{
 		DataDir:   envOr("DARKROOM_DATA", filepath.Join(home, ".local", "share", "darkroom")),
-		CodexHome: envOr("CODEX_HOME", filepath.Join(home, ".codex")),
+		BrainDir:  filepath.Join(home, ".gemini", "antigravity-cli", "brain"),
 		PublicURL: strings.TrimRight(os.Getenv("DARKROOM_PUBLIC_URL"), "/"),
 		MaxLive:   4,
 
-		CodexSandbox: envOr("DARKROOM_CODEX_SANDBOX", "workspace-write"),
-		CodexModel:   os.Getenv("DARKROOM_CODEX_MODEL"),
-		CodexEffort:  os.Getenv("DARKROOM_CODEX_EFFORT"),
+		AgyModel:  os.Getenv("DARKROOM_AGY_MODEL"),
+		AgyEffort: os.Getenv("DARKROOM_AGY_EFFORT"),
 	}
-	if cfg.CodexSandbox != "workspace-write" && cfg.CodexSandbox != "none" {
-		return errors.New(`DARKROOM_CODEX_SANDBOX must be "workspace-write" or "none"`)
+	if cfg.DataDir, err = filepath.Abs(cfg.DataDir); err != nil {
+		return err
 	}
 	refFetchConfined = os.Getenv("DARKROOM_EGRESS_CONFINED") == "1"
 	if v := os.Getenv("DARKROOM_MAX_LIVE"); v != "" {
 		if cfg.MaxLive, err = strconv.Atoi(v); err != nil || cfg.MaxLive < 1 {
 			return errors.New("DARKROOM_MAX_LIVE must be a positive number")
 		}
-	}
-	if cfg.IdleTTL, err = envDuration("DARKROOM_IDLE_TTL", 2*time.Hour); err != nil {
-		return err
 	}
 	if cfg.JobTimeout, err = envDuration("DARKROOM_JOB_TIMEOUT", 20*time.Minute); err != nil {
 		return err
@@ -132,22 +126,21 @@ func run() error {
 		return errors.New("nothing to listen on")
 	}
 
-	hcBin, err := exec.LookPath(envOr("DARKROOM_HC", "hc"))
+	cfg.AgyBin, err = exec.LookPath(envOr("DARKROOM_AGY", "agy"))
 	if err != nil {
-		return fmt.Errorf("hc (herdr-core) is not on PATH: %w", err)
+		return fmt.Errorf("finding Antigravity CLI: %w", err)
 	}
-	if _, err := exec.LookPath("codex"); err != nil {
-		log.Warn("codex is not on this process's PATH; it must be on the PATH of herdr-core's terminals")
+	if cfg.AgyBin, err = filepath.Abs(cfg.AgyBin); err != nil {
+		return err
 	}
 
-	engine, err := NewEngine(cfg, &HC{Bin: hcBin}, log)
+	engine, err := NewEngine(cfg, log)
 	if err != nil {
 		return err
 	}
 	engine.Recover()
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
-	go engine.Reap(ctx)
 
 	srv := newMCPServer(engine, version)
 	getServer := func(*http.Request) *mcp.Server { return srv }
@@ -166,7 +159,7 @@ func run() error {
 			return err
 		}
 		// No read or write timeout: a tool call holds its response open for
-		// minutes while Codex works.
+		// minutes while Antigravity works.
 		s := &http.Server{Handler: h, ReadHeaderTimeout: 15 * time.Second, IdleTimeout: 2 * time.Minute}
 		servers = append(servers, s)
 		log.Info("listening", "addr", addr, "role", what)

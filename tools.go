@@ -255,7 +255,7 @@ func jobText(j *JobView, galleryURL string) string {
 		b.WriteString("Problem: " + j.Error + "\n")
 	}
 	if j.Reply != "" {
-		b.WriteString("Codex said: " + j.Reply + "\n")
+		b.WriteString("Antigravity said: " + j.Reply + "\n")
 	}
 	if galleryURL != "" {
 		b.WriteString("Gallery page: " + galleryURL + "\n")
@@ -283,18 +283,18 @@ func clampWait(v *int, def, limit int) time.Duration {
 
 type generateIn struct {
 	Prompt          string   `json:"prompt" jsonschema:"What to make, written as a brief for an image model: subject, style, composition, any exact text spelled out, and what must not appear. In an existing session, say what to change and name earlier images by id."`
-	SessionID       string   `json:"session_id,omitempty" jsonschema:"Continue this session, so Codex still has the earlier turns and images in context. Leave out to start a new session."`
+	SessionID       string   `json:"session_id,omitempty" jsonschema:"Continue this Antigravity conversation with earlier turns and images. Leave out to start a new session."`
 	Count           int      `json:"count,omitempty" jsonschema:"How many different takes to make, 1 to 8. Default 1."`
 	AspectRatio     string   `json:"aspect_ratio,omitempty" jsonschema:"Shape, such as 1:1, 3:2, 16:9 or 9:16."`
 	Size            string   `json:"size,omitempty" jsonschema:"Exact pixel size such as 1584x396, when the result must be exactly that."`
-	ReferenceImages []string `json:"reference_images,omitempty" jsonschema:"Images Codex should look at first. Each is an image id from this server, an https URL, or a data: URI."`
+	ReferenceImages []string `json:"reference_images,omitempty" jsonschema:"Source images for native editing or visual references. Each is an image id from this server, an https URL, or a data: URI."`
 	Title           string   `json:"title,omitempty" jsonschema:"Short name for a new session."`
 	WaitSeconds     *int     `json:"wait_seconds,omitempty" jsonschema:"How long to wait for the result before returning the job still running. Default 40, at most 280. Hosted connectors cut a call off at about a minute, so leave the default there and follow with wait_for_job."`
 	IncludeImages   *bool    `json:"include_images,omitempty" jsonschema:"Return the finished images themselves (768 px thumbnails, the first 4) with the result, so you can look at them at once; get_image gives a larger view. Default true."`
 }
 
 type waitIn struct {
-	JobID       string `json:"job_id" jsonschema:"The job to wait for."`
+	JobID         string `json:"job_id" jsonschema:"The job to wait for."`
 	WaitSeconds   *int   `json:"wait_seconds,omitempty" jsonschema:"How long to wait. Default 40, at most 280; hosted connectors cut a call off at about a minute. 0 returns the current state at once."`
 	IncludeImages *bool  `json:"include_images,omitempty" jsonschema:"Return the finished images themselves (768 px thumbnails, the first 4) with the result. Default true."`
 }
@@ -320,7 +320,7 @@ type listIn struct {
 
 type sessionIn struct {
 	SessionID     string `json:"session_id" jsonschema:"The session."`
-	IncludeScreen bool   `json:"include_screen,omitempty" jsonschema:"Also return the last lines of the session's Codex terminal, for working out why a job is stuck."`
+	IncludeScreen bool   `json:"include_screen,omitempty" jsonschema:"Also return the current Antigravity step while a job is running."`
 }
 
 type closeIn struct {
@@ -328,7 +328,7 @@ type closeIn struct {
 	DeleteFiles bool   `json:"delete_files,omitempty" jsonschema:"Also delete every image and file of the session. Cannot be undone."`
 }
 
-const instructions = `darkroom makes and edits raster images with OpenAI Codex. Each session is one Codex conversation running in its own terminal, so follow-up requests in the same session build on earlier turns.
+const instructions = `darkroom makes and edits raster images with Antigravity. Each session resumes its own conversation. For native edits supply source images in reference_images or name an earlier image id in the prompt.
 
 generate_image starts a job and returns it, finished or still running. While a job is running, call wait_for_job; never send the same request twice. Clients that render MCP Apps show a card with the images, which updates by itself.
 
@@ -380,10 +380,10 @@ func newMCPServer(e *Engine, version string) *mcp.Server {
 	}
 
 	mcp.AddTool(srv, &mcp.Tool{
-		Name:  "generate_image",
-		Title: "Generate image",
-		Description: "Generate or edit raster images with Codex. Starts a job in a session (a Codex conversation that keeps its context between calls) and returns the job with its images, or still running if it outlasts wait_seconds. Pass session_id to iterate on earlier results. Several takes of one request: set count. A typical job takes one to three minutes.",
-		Meta:  uiMeta,
+		Name:        "generate_image",
+		Title:       "Generate image",
+		Description: "Generate or edit raster images with Antigravity. Pass reference_images for native editing and session_id to iterate on earlier results. Set count for several takes. Returns the job with its images, or still running if it outlasts wait_seconds.",
+		Meta:        uiMeta,
 		Annotations: &mcp.ToolAnnotations{OpenWorldHint: boolPtr(true)},
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in generateIn) (*mcp.CallToolResult, any, error) {
 		j, err := e.Generate(ctx, GenerateRequest{
@@ -485,7 +485,7 @@ func newMCPServer(e *Engine, version string) *mcp.Server {
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "list_sessions",
 		Title:       "List sessions",
-		Description: "List image sessions, most recently used first. status is live (its Codex terminal is open), parked (closed while idle; resumes on next use) or closed.",
+		Description: "List image sessions, most recently used first. Status is live (active job), parked (resumes on next use) or closed.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true},
 	}, func(_ context.Context, _ *mcp.CallToolRequest, in listIn) (*mcp.CallToolResult, any, error) {
 		list := e.Sessions(in.IncludeClosed)
@@ -504,7 +504,7 @@ func newMCPServer(e *Engine, version string) *mcp.Server {
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "get_session",
 		Title:       "Get session",
-		Description: "One session with every turn: prompts, states, image ids and what Codex said.",
+		Description: "One session with every turn: prompts, states, image ids and replies.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true},
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in sessionIn) (*mcp.CallToolResult, any, error) {
 		g, err := e.Gallery(in.SessionID, "", nil)
@@ -517,11 +517,11 @@ func newMCPServer(e *Engine, version string) *mcp.Server {
 			e.mu.Unlock()
 			return nil, nil, fmt.Errorf("no session %q", in.SessionID)
 		}
-		sv, term := e.sessionView(s), s.Terminal
-		e.mu.Unlock()
-		if in.IncludeScreen && term != "" {
-			sv.Screen = e.h.Screen(ctx, term, 30)
+		sv := e.sessionView(s)
+		if j := s.activeJob(); in.IncludeScreen && j != nil {
+			sv.Screen = j.progress
 		}
+		e.mu.Unlock()
 		var b strings.Builder
 		fmt.Fprintf(&b, "Session %s %q: %s, %d turn(s), %d image(s).\n", sv.SessionID, sv.Title, sv.Status, sv.Turns, sv.Images)
 		for _, j := range g.Jobs {
@@ -535,7 +535,7 @@ func newMCPServer(e *Engine, version string) *mcp.Server {
 			}
 		}
 		if sv.Screen != "" {
-			b.WriteString("Terminal:\n" + sv.Screen + "\n")
+			b.WriteString("Antigravity: " + sv.Screen + "\n")
 		}
 		return textResult(b.String(), map[string]any{"session": sv, "jobs": g.Jobs}), nil, nil
 	})
@@ -543,7 +543,7 @@ func newMCPServer(e *Engine, version string) *mcp.Server {
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "close_session",
 		Title:       "Close session",
-		Description: "End a session: its Codex terminal closes and it takes no more turns. Its images stay available unless delete_files is true, which removes them for good.",
+		Description: "End a session so it takes no more turns. Its images stay available unless delete_files is true, which removes them for good.",
 		Annotations: &mcp.ToolAnnotations{DestructiveHint: boolPtr(true)},
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in closeIn) (*mcp.CallToolResult, any, error) {
 		if err := e.CloseSession(ctx, in.SessionID, in.DeleteFiles); err != nil {

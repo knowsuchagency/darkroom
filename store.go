@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/json"
 	"fmt"
@@ -12,7 +13,7 @@ import (
 	"time"
 )
 
-// Job states. A job is one turn of a session: one brief sent to Codex and the
+// Job states. A job is one turn of a session: one brief sent to Antigravity and the
 // images that came back.
 const (
 	StateQueued    = "queued"
@@ -49,32 +50,31 @@ type Job struct {
 	StartedAt   time.Time `json:"started_at,omitzero"`
 	FinishedAt  time.Time `json:"finished_at,omitzero"`
 
-	cancel bool // cancellation was asked for; not persisted
+	cancel   bool // cancellation was asked for; not persisted
+	stop     context.CancelFunc
+	progress string
 }
 
 func (j *Job) terminal() bool {
 	return j.State == StateDone || j.State == StateFailed || j.State == StateCancelled
 }
 
-// Session is one Codex conversation and its directory. Terminal is the hc
-// terminal it runs in right now; a session with none is parked and resumes on
-// next use.
+// Session keeps its own history independently of the CLI's conversation.
 type Session struct {
-	ID        string    `json:"id"`
-	Title     string    `json:"title"`
-	CodexID   string    `json:"codex_session_id,omitempty"`
-	Terminal  string    `json:"terminal,omitempty"`
-	Closed    bool      `json:"closed,omitempty"`
-	CreatedAt time.Time `json:"created_at"`
-	UsedAt    time.Time `json:"used_at"`
-	Jobs      []*Job    `json:"jobs"`
+	ID           string    `json:"id"`
+	Title        string    `json:"title"`
+	Conversation string    `json:"agy_conversation_id,omitempty"`
+	Closed       bool      `json:"closed,omitempty"`
+	CreatedAt    time.Time `json:"created_at"`
+	UsedAt       time.Time `json:"used_at"`
+	Jobs         []*Job    `json:"jobs"`
 }
 
 func (s *Session) status() string {
 	switch {
 	case s.Closed:
 		return "closed"
-	case s.Terminal != "":
+	case s.activeJob() != nil:
 		return "live"
 	default:
 		return "parked"

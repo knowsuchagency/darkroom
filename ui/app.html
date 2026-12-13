@@ -344,7 +344,7 @@
 
   function stateLabel(j) {
     switch (j.state) {
-      case "queued": return "Starting Codex " + clock(elapsedNow(j));
+      case "queued": return "Starting Antigravity " + clock(elapsedNow(j));
       case "running": return "Developing " + clock(elapsedNow(j));
       case "done": return j.images.length + (j.images.length === 1 ? " image" : " images") + " · " + clock(j.elapsed_seconds);
       case "cancelled": return "Cancelled";
@@ -381,7 +381,7 @@
     let notes = "";
     if (j._lost) notes += `<p class="note err">${esc(j._lost)}</p>`;
     if (j.error) notes += `<p class="note err">${esc(j.error)}</p>`;
-    if (j.reply && (j.state !== "done" || S.expanded.has(j.job_id))) notes += `<p class="note"><b>Codex:</b> ${esc(j.reply)}</p>`;
+    if (j.reply && (j.state !== "done" || S.expanded.has(j.job_id))) notes += `<p class="note"><b>Antigravity:</b> ${esc(j.reply)}</p>`;
     return `<section class="job" data-job="${esc(j.job_id)}">
       <div class="jobhead"><span class="turn">Turn ${j.turn}</span>
         <span class="state ${cls}" data-timer="${esc(j.job_id)}" role="status">${esc(stateLabel(j))}</span></div>
