@@ -15,4 +15,10 @@ for token in "$state/antigravity-oauth-token" "$state/antigravity-oauth-token-un
     install -m 600 "$login" "$token"
   fi
 done
+# Codex's login is the host's auth.json, mounted as one file. Without it the
+# codex engine fails its jobs; Antigravity still works.
+mkdir -p "$HOME/.codex"
+if [ ! -s "$HOME/.codex/auth.json" ]; then
+  echo 'darkroom: no Codex login at ~/.codex/auth.json; the codex engine will fail' >&2
+fi
 exec darkroom

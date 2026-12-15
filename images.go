@@ -161,7 +161,7 @@ func savePNG(src, dst, size string) error {
 	return os.Rename(tmp, dst)
 }
 
-// ingestRefs resolves each reference to a file Antigravity can open: an image id of
+// ingestRefs resolves each reference to a file the engine can open: an image id of
 // this server, a data: URI, or an https URL that is fetched into the session.
 func (e *Engine) ingestRefs(ctx context.Context, sid string, refs []string) ([]refFile, error) {
 	var out []refFile

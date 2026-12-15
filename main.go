@@ -1,4 +1,5 @@
-// darkroom is an MCP server for Antigravity's native image generation and editing.
+// darkroom is an MCP server for native image generation and editing with
+// Antigravity or Codex, chosen per session.
 package main
 
 import (
@@ -88,8 +89,19 @@ func run() error {
 		PublicURL: strings.TrimRight(os.Getenv("DARKROOM_PUBLIC_URL"), "/"),
 		MaxLive:   4,
 
-		AgyModel:  os.Getenv("DARKROOM_AGY_MODEL"),
-		AgyEffort: os.Getenv("DARKROOM_AGY_EFFORT"),
+		DefaultEngine: envOr("DARKROOM_ENGINE", EngineAgy),
+		AgyModel:      os.Getenv("DARKROOM_AGY_MODEL"),
+		AgyEffort:     os.Getenv("DARKROOM_AGY_EFFORT"),
+		CodexHome:     envOr("CODEX_HOME", filepath.Join(home, ".codex")),
+		CodexSandbox:  envOr("DARKROOM_CODEX_SANDBOX", "read-only"),
+		CodexModel:    os.Getenv("DARKROOM_CODEX_MODEL"),
+		CodexEffort:   os.Getenv("DARKROOM_CODEX_EFFORT"),
+	}
+	if cfg.DefaultEngine != EngineAgy && cfg.DefaultEngine != EngineCodex {
+		return fmt.Errorf("DARKROOM_ENGINE must be %q or %q", EngineAgy, EngineCodex)
+	}
+	if cfg.CodexSandbox != "read-only" && cfg.CodexSandbox != "none" {
+		return errors.New(`DARKROOM_CODEX_SANDBOX must be "read-only" or "none"`)
 	}
 	if cfg.DataDir, err = filepath.Abs(cfg.DataDir); err != nil {
 		return err
@@ -126,12 +138,22 @@ func run() error {
 		return errors.New("nothing to listen on")
 	}
 
-	cfg.AgyBin, err = exec.LookPath(envOr("DARKROOM_AGY", "agy"))
-	if err != nil {
-		return fmt.Errorf("finding Antigravity CLI: %w", err)
+	// Each engine is optional; only the default one must be installed.
+	findCLI := func(env, def, engine string) string {
+		bin, err := exec.LookPath(envOr(env, def))
+		if err == nil {
+			bin, err = filepath.Abs(bin)
+		}
+		if err != nil {
+			log.Warn("engine unavailable", "engine", engine, "err", err)
+			return ""
+		}
+		return bin
 	}
-	if cfg.AgyBin, err = filepath.Abs(cfg.AgyBin); err != nil {
-		return err
+	cfg.AgyBin = findCLI("DARKROOM_AGY", "agy", EngineAgy)
+	cfg.CodexBin = findCLI("DARKROOM_CODEX", "codex", EngineCodex)
+	if (cfg.DefaultEngine == EngineAgy && cfg.AgyBin == "") || (cfg.DefaultEngine == EngineCodex && cfg.CodexBin == "") {
+		return fmt.Errorf("the default engine, %s, is not installed", engineLabel(cfg.DefaultEngine))
 	}
 
 	engine, err := NewEngine(cfg, log)
@@ -159,7 +181,7 @@ func run() error {
 			return err
 		}
 		// No read or write timeout: a tool call holds its response open for
-		// minutes while Antigravity works.
+		// minutes while the engine works.
 		s := &http.Server{Handler: h, ReadHeaderTimeout: 15 * time.Second, IdleTimeout: 2 * time.Minute}
 		servers = append(servers, s)
 		log.Info("listening", "addr", addr, "role", what)

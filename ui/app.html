@@ -328,6 +328,7 @@
   // ---- rendering ----
   const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   const clock = (s) => Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0");
+  const engineName = (j) => (j.engine === "codex" ? "Codex" : "Antigravity");
   const size = (n) => n >= 1048576 ? (n / 1048576).toFixed(1) + " MB" : Math.ceil(n / 1024) + " KB";
   const kind = (m) => (m || "").replace("image/", "").toUpperCase();
 
@@ -344,7 +345,7 @@
 
   function stateLabel(j) {
     switch (j.state) {
-      case "queued": return "Starting Antigravity " + clock(elapsedNow(j));
+      case "queued": return "Starting " + engineName(j) + " " + clock(elapsedNow(j));
       case "running": return "Developing " + clock(elapsedNow(j));
       case "done": return j.images.length + (j.images.length === 1 ? " image" : " images") + " · " + clock(j.elapsed_seconds);
       case "cancelled": return "Cancelled";
@@ -381,7 +382,7 @@
     let notes = "";
     if (j._lost) notes += `<p class="note err">${esc(j._lost)}</p>`;
     if (j.error) notes += `<p class="note err">${esc(j.error)}</p>`;
-    if (j.reply && (j.state !== "done" || S.expanded.has(j.job_id))) notes += `<p class="note"><b>Antigravity:</b> ${esc(j.reply)}</p>`;
+    if (j.reply && (j.state !== "done" || S.expanded.has(j.job_id))) notes += `<p class="note"><b>${engineName(j)}:</b> ${esc(j.reply)}</p>`;
     return `<section class="job" data-job="${esc(j.job_id)}">
       <div class="jobhead"><span class="turn">Turn ${j.turn}</span>
         <span class="state ${cls}" data-timer="${esc(j.job_id)}" role="status">${esc(stateLabel(j))}</span></div>

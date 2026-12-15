@@ -131,7 +131,7 @@ func TestPublicIP(t *testing.T) {
 func TestBriefAndIDs(t *testing.T) {
 	e := &Engine{cfg: Config{DataDir: "/data"}}
 	job := &Job{Turn: 2, Prompt: "A red kite.", Count: 2, AspectRatio: "16:9", Size: "1600x900"}
-	b := e.brief("abcdefgh", job, []refFile{{"/data/sessions/abcdefgh/turns/001/01.png", "image abcdefgh-1-1"}})
+	b := e.brief("abcdefgh", EngineAgy, job, []refFile{{"/data/sessions/abcdefgh/turns/001/01.png", "image abcdefgh-1-1"}})
 	for _, want := range []string{
 		"A red kite.", "Exactly 2 images", "Aspect ratio 16:9", "Exactly 1600x900 pixels",
 		"generate_image", "pass the original file", "image inputs",
@@ -140,6 +140,10 @@ func TestBriefAndIDs(t *testing.T) {
 		if !strings.Contains(b, want) {
 			t.Errorf("brief is missing %q", want)
 		}
+	}
+	c := e.brief("abcdefgh", EngineCodex, job, []refFile{{"/data/x.png", "image abcdefgh-1-1"}})
+	if !strings.Contains(c, "built-in image generation tool") || !strings.Contains(c, "view_image") || strings.Contains(c, "Antigravity") {
+		t.Errorf("codex brief names the wrong tools:\n%s", c)
 	}
 	if !sessionIDRe.MatchString(newSessionID()) {
 		t.Error("newSessionID does not match sessionIDRe")
@@ -188,7 +192,7 @@ echo '{"event":"result","result":{"status":"SUCCESS","response":"finished"}}'
 	if err := os.WriteFile(cli, []byte(script), 0700); err != nil {
 		t.Fatal(err)
 	}
-	cfg := Config{AgyBin: cli, BrainDir: filepath.Join(root, "brain"), DataDir: root, JobTimeout: time.Minute, MaxLive: 1}
+	cfg := Config{DefaultEngine: EngineAgy, AgyBin: cli, BrainDir: filepath.Join(root, "brain"), DataDir: root, JobTimeout: time.Minute, MaxLive: 1}
 	run := func(req GenerateRequest) *JobView {
 		t.Helper()
 		e, err := NewEngine(cfg, slog.New(slog.DiscardHandler))
@@ -219,5 +223,84 @@ echo '{"event":"result","result":{"status":"SUCCESS","response":"finished"}}'
 	edit := run(GenerateRequest{SessionID: first.SessionID, Prompt: "Make " + first.Images[0].ID + " blue", Size: "48x32"})
 	if img := edit.Images[0]; img.Width != 48 || img.Height != 32 || img.MIME != "image/png" {
 		t.Fatalf("edited image: %+v", img)
+	}
+}
+
+func TestCodexEngine(t *testing.T) {
+	root := t.TempDir()
+	cli := filepath.Join(root, "codex")
+	const thread = "01a27769-6b26-7ff2-9857-b7cac34160a4"
+	out := filepath.Join(root, "codex-home", "generated_images", thread)
+	if err := os.MkdirAll(out, 0700); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.Create(filepath.Join(root, "source.jpg"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := jpeg.Encode(f, image.NewGray(image.Rect(0, 0, 64, 80)), nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("FIXTURE", root)
+	// The first turn starts a thread; the second must resume it by id.
+	script := `#!/bin/sh
+set -eu
+t=` + thread + `
+case "$*" in
+  "exec resume "*"$t # Image request, turn 2"*) name=second ;;
+  "exec --json"*"# Image request, turn 1"*) name=first ;;
+  *) echo "unexpected: $*" >&2; exit 1 ;;
+esac
+echo '{"type":"thread.started","thread_id":"'"$t"'"}'
+echo '{"type":"item.completed","item":{"id":"i0","type":"error","message":"config warning"}}'
+cp "$FIXTURE/source.jpg" "$FIXTURE/codex-home/generated_images/$t/exec-$name.jpg"
+echo '{"type":"item.completed","item":{"id":"i1","type":"agent_message","text":"made it"}}'
+echo '{"type":"turn.completed","usage":{}}'
+`
+	if err := os.WriteFile(cli, []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	cfg := Config{
+		DefaultEngine: EngineAgy, CodexBin: cli, CodexHome: filepath.Join(root, "codex-home"), CodexSandbox: "read-only",
+		DataDir: root, JobTimeout: time.Minute, MaxLive: 1,
+	}
+	e, err := NewEngine(cfg, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// agy is the default but is not installed here.
+	if _, err := e.Generate(t.Context(), GenerateRequest{Prompt: "A kite."}); err == nil || !strings.Contains(err.Error(), "not installed") {
+		t.Fatalf("missing default engine: %v", err)
+	}
+	run := func(req GenerateRequest) *JobView {
+		t.Helper()
+		j, err := e.Generate(t.Context(), req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		j, err = e.Wait(t.Context(), j.JobID, 5*time.Second)
+		if err != nil || j.State != StateDone || len(j.Images) != 1 || j.Reply != "made it" || j.Engine != EngineCodex {
+			t.Fatalf("job: %+v, %v", j, err)
+		}
+		return j
+	}
+	first := run(GenerateRequest{Prompt: "A kite.", Engine: EngineCodex})
+	if _, err := e.Generate(t.Context(), GenerateRequest{SessionID: first.SessionID, Prompt: "x", Engine: EngineAgy}); err == nil {
+		t.Fatal("switching a session's engine was accepted")
+	}
+	second := run(GenerateRequest{SessionID: first.SessionID, Prompt: "Make it blue.", Size: "48x32"})
+	if img := second.Images[0]; img.Width != 48 || img.Height != 32 || img.MIME != "image/png" {
+		t.Fatalf("second image: %+v", img)
+	}
+	// A restart reads the engine and thread back from session.json.
+	e2, err := NewEngine(cfg, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s := e2.sessions[first.SessionID]; s == nil || s.engine() != EngineCodex || s.CodexThread != thread {
+		t.Fatalf("reloaded session: %+v", s)
 	}
 }

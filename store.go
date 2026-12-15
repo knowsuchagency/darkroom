@@ -13,8 +13,8 @@ import (
 	"time"
 )
 
-// Job states. A job is one turn of a session: one brief sent to Antigravity and the
-// images that came back.
+// Job states. A job is one turn of a session: one brief sent to the session's
+// image engine and the images that came back.
 const (
 	StateQueued    = "queued"
 	StateRunning   = "running"
@@ -61,13 +61,24 @@ func (j *Job) terminal() bool {
 
 // Session keeps its own history independently of the CLI's conversation.
 type Session struct {
-	ID           string    `json:"id"`
-	Title        string    `json:"title"`
+	ID    string `json:"id"`
+	Title string `json:"title"`
+	// Engine is EngineAgy or EngineCodex; sessions written before there was a
+	// choice have none and are Antigravity's.
+	Engine       string    `json:"engine,omitempty"`
 	Conversation string    `json:"agy_conversation_id,omitempty"`
+	CodexThread  string    `json:"codex_thread_id,omitempty"`
 	Closed       bool      `json:"closed,omitempty"`
 	CreatedAt    time.Time `json:"created_at"`
 	UsedAt       time.Time `json:"used_at"`
 	Jobs         []*Job    `json:"jobs"`
+}
+
+func (s *Session) engine() string {
+	if s.Engine == EngineCodex {
+		return EngineCodex
+	}
+	return EngineAgy
 }
 
 func (s *Session) status() string {

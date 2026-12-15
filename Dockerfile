@@ -1,4 +1,4 @@
-# darkroom with the Antigravity CLI.
+# darkroom with its two image engines: the Antigravity CLI and the Codex package.
 # Built by `isb build` and run as an isb stack (deploy/stack.yaml).
 FROM golang:1.26-bookworm AS build
 WORKDIR /src
@@ -21,6 +21,17 @@ RUN set -eu; \
     tar -xzf agy.tgz antigravity; \
     install -m 755 antigravity /usr/local/bin/agy; \
     rm agy.tgz antigravity; agy --version
+
+ARG CODEX_VERSION=0.172.0
+ARG CODEX_SHA256=63e3b00065ed7f62166d0522e17f663cb866a31d80d03e63365482ed34a1d991
+# Codex is the whole package, not the one binary: it starts its helpers from
+# beside itself, and without them no tool runs.
+RUN set -eu; \
+    curl -fsSL -o codex.tgz "https://github.com/openai/codex/releases/download/rust-v${CODEX_VERSION}/codex-package-x86_64-unknown-linux-musl.tar.gz"; \
+    echo "${CODEX_SHA256}  codex.tgz" | sha256sum -c -; \
+    mkdir -p /opt/codex; tar -xzf codex.tgz -C /opt/codex; \
+    test -x /opt/codex/bin/codex; rm codex.tgz
+ENV PATH=/opt/codex/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
 RUN useradd --create-home --uid 1000 --shell /bin/bash dev
 COPY --from=build /out/darkroom /usr/local/bin/darkroom

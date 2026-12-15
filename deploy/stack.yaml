@@ -1,4 +1,7 @@
-# Darkroom and Antigravity. Alchemy supplies the variables below.
+# Darkroom with Antigravity and Codex. Alchemy supplies the variables below.
+#
+# Codex runs with no sandbox of its own (DARKROOM_CODEX_SANDBOX=none): this
+# container is the sandbox. It sees none of the host but the Codex login file.
 name: "${STACK_NAME:-darkroom}"
 
 secrets:
@@ -8,6 +11,7 @@ secrets:
 volumes:
   data: {}   # sessions and images
   agy: {}    # conversations and native artifacts
+  codex: {}  # Codex's home: its threads and generated images
 
 services:
   darkroom:
@@ -15,7 +19,7 @@ services:
     idmap: auto
     cpus: "4"
     mem_limit: 6g
-    # Antigravity and reference images, public HTTPS only.
+    # Antigravity, ChatGPT for Codex, and reference images: public HTTPS only.
     egress: ["*:443"]
     environment:
       DARKROOM_LISTEN: 127.0.0.1:8120
@@ -27,6 +31,10 @@ services:
       DARKROOM_PUBLIC_URL: "${PUBLIC_URL:-}"
       DARKROOM_AGY_MODEL: "${AGY_MODEL:-}"
       DARKROOM_AGY_EFFORT: "${AGY_EFFORT:-}"
+      DARKROOM_ENGINE: "${ENGINE:-agy}"
+      DARKROOM_CODEX_SANDBOX: none
+      DARKROOM_CODEX_MODEL: "${CODEX_MODEL:-}"
+      DARKROOM_CODEX_EFFORT: "${CODEX_EFFORT:-}"
       # Under the egress list every name resolves to isb's proxy, which is what
       # keeps reference fetches outside; darkroom's own address check would
       # refuse them all.
@@ -34,6 +42,11 @@ services:
     volumes:
       - {source: data, target: /home/dev/.local/share/darkroom, owner: "1000:1000"}
       - {source: agy, target: /home/dev/.gemini/antigravity-cli, owner: "1000:1000"}
+      - {source: codex, target: /home/dev/.codex, owner: "1000:1000"}
+      # The host's Codex login, shared read-write as one file. Codex rewrites
+      # it in place when it refreshes its token, so host and container always
+      # hold the same token; a copy would go stale and log one of them out.
+      - {type: bind, source: "${CODEX_AUTH:?}", target: /home/dev/.codex/auth.json}
     secrets:
       - source: darkroom-agy-login
         uid: "1000"

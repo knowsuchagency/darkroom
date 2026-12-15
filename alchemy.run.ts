@@ -30,8 +30,12 @@ export default Alchemy.Stack(
         ACCESS_PORT: optional("ACCESS_PORT") || "8121",
         AGY_MODEL: optional("AGY_MODEL"),
         AGY_EFFORT: optional("AGY_EFFORT"),
+        ENGINE: optional("ENGINE") || "agy",
+        CODEX_AUTH: required("CODEX_AUTH"),
+        CODEX_MODEL: optional("CODEX_MODEL"),
+        CODEX_EFFORT: optional("CODEX_EFFORT"),
       },
-      // The images and Antigravity conversations outlive a destroy.
+      // The images and both engines' conversations outlive a destroy.
       removeVolumes: false,
     });
     return { revisions: stack.revisions };

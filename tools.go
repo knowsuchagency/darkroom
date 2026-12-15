@@ -48,6 +48,7 @@ type ImageView struct {
 type JobView struct {
 	JobID       string      `json:"job_id"`
 	SessionID   string      `json:"session_id"`
+	Engine      string      `json:"engine"`
 	Turn        int         `json:"turn"`
 	State       string      `json:"state"`
 	Prompt      string      `json:"prompt"`
@@ -64,6 +65,7 @@ type JobView struct {
 type SessionView struct {
 	SessionID  string    `json:"session_id"`
 	Title      string    `json:"title"`
+	Engine     string    `json:"engine"`
 	Status     string    `json:"status"`
 	Turns      int       `json:"turns"`
 	Images     int       `json:"images"`
@@ -84,9 +86,12 @@ type GalleryView struct {
 
 func (e *Engine) jobView(j *Job) *JobView {
 	v := &JobView{
-		JobID: j.ID, SessionID: j.SessionID, Turn: j.Turn, State: j.State, Prompt: j.Prompt,
+		JobID: j.ID, SessionID: j.SessionID, Engine: EngineAgy, Turn: j.Turn, State: j.State, Prompt: j.Prompt,
 		Count: j.Count, AspectRatio: j.AspectRatio, Size: j.Size, Reply: j.Reply, Error: j.Error,
 		CreatedAt: j.CreatedAt, Images: []ImageView{},
+	}
+	if s := e.sessions[j.SessionID]; s != nil {
+		v.Engine = s.engine()
 	}
 	switch {
 	case j.terminal() && !j.StartedAt.IsZero():
@@ -113,7 +118,7 @@ func (e *Engine) galleryURL(sid string) string {
 
 func (e *Engine) sessionView(s *Session) SessionView {
 	v := SessionView{
-		SessionID: s.ID, Title: s.Title, Status: s.status(), Turns: len(s.Jobs),
+		SessionID: s.ID, Title: s.Title, Engine: s.engine(), Status: s.status(), Turns: len(s.Jobs),
 		GalleryURL: e.galleryURL(s.ID), CreatedAt: s.CreatedAt, UsedAt: s.UsedAt,
 	}
 	for _, j := range s.Jobs {
@@ -238,7 +243,7 @@ func jobText(j *JobView, galleryURL string) string {
 			j.JobID, j.SessionID, j.Elapsed, j.JobID)
 		return b.String()
 	case StateDone:
-		fmt.Fprintf(&b, "Job %s (session %s) finished in %ds with %d image(s).\n", j.JobID, j.SessionID, j.Elapsed, len(j.Images))
+		fmt.Fprintf(&b, "Job %s (session %s, %s) finished in %ds with %d image(s).\n", j.JobID, j.SessionID, engineLabel(j.Engine), j.Elapsed, len(j.Images))
 	case StateCancelled:
 		fmt.Fprintf(&b, "Job %s (session %s) was cancelled; %d image(s) were saved before it stopped.\n", j.JobID, j.SessionID, len(j.Images))
 	default:
@@ -255,7 +260,7 @@ func jobText(j *JobView, galleryURL string) string {
 		b.WriteString("Problem: " + j.Error + "\n")
 	}
 	if j.Reply != "" {
-		b.WriteString("Antigravity said: " + j.Reply + "\n")
+		b.WriteString(engineLabel(j.Engine) + " said: " + j.Reply + "\n")
 	}
 	if galleryURL != "" {
 		b.WriteString("Gallery page: " + galleryURL + "\n")
@@ -283,7 +288,8 @@ func clampWait(v *int, def, limit int) time.Duration {
 
 type generateIn struct {
 	Prompt          string   `json:"prompt" jsonschema:"What to make, written as a brief for an image model: subject, style, composition, any exact text spelled out, and what must not appear. In an existing session, say what to change and name earlier images by id."`
-	SessionID       string   `json:"session_id,omitempty" jsonschema:"Continue this Antigravity conversation with earlier turns and images. Leave out to start a new session."`
+	SessionID       string   `json:"session_id,omitempty" jsonschema:"Continue this session's conversation with its earlier turns and images. Leave out to start a new session."`
+	Engine          string   `json:"engine,omitempty" jsonschema:"Image engine for a new session: agy (Antigravity, Google's image model) or codex (Codex, OpenAI's image model). They differ in style. Leave out for the server's default. A session keeps its engine, so leave this out with session_id."`
 	Count           int      `json:"count,omitempty" jsonschema:"How many different takes to make, 1 to 8. Default 1."`
 	AspectRatio     string   `json:"aspect_ratio,omitempty" jsonschema:"Shape, such as 1:1, 3:2, 16:9 or 9:16."`
 	Size            string   `json:"size,omitempty" jsonschema:"Exact pixel size such as 1584x396, when the result must be exactly that."`
@@ -320,7 +326,7 @@ type listIn struct {
 
 type sessionIn struct {
 	SessionID     string `json:"session_id" jsonschema:"The session."`
-	IncludeScreen bool   `json:"include_screen,omitempty" jsonschema:"Also return the current Antigravity step while a job is running."`
+	IncludeScreen bool   `json:"include_screen,omitempty" jsonschema:"Also return the engine's current step while a job is running."`
 }
 
 type closeIn struct {
@@ -328,7 +334,7 @@ type closeIn struct {
 	DeleteFiles bool   `json:"delete_files,omitempty" jsonschema:"Also delete every image and file of the session. Cannot be undone."`
 }
 
-const instructions = `darkroom makes and edits raster images with Antigravity. Each session resumes its own conversation. For native edits supply source images in reference_images or name an earlier image id in the prompt.
+const instructions = `darkroom makes and edits raster images with one of two engines: agy (Antigravity, Google's image model) or codex (Codex, OpenAI's image model). generate_image's engine picks one for a new session; leave it out for the server's default. Each session keeps its engine and resumes its own conversation. For native edits supply source images in reference_images or name an earlier image id in the prompt.
 
 generate_image starts a job and returns it, finished or still running. While a job is running, call wait_for_job; never send the same request twice. Clients that render MCP Apps show a card with the images, which updates by itself.
 
@@ -382,13 +388,13 @@ func newMCPServer(e *Engine, version string) *mcp.Server {
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "generate_image",
 		Title:       "Generate image",
-		Description: "Generate or edit raster images with Antigravity. Pass reference_images for native editing and session_id to iterate on earlier results. Set count for several takes. Returns the job with its images, or still running if it outlasts wait_seconds.",
+		Description: "Generate or edit raster images with Antigravity or Codex (engine). Pass reference_images for native editing and session_id to iterate on earlier results. Set count for several takes. Returns the job with its images, or still running if it outlasts wait_seconds.",
 		Meta:        uiMeta,
 		Annotations: &mcp.ToolAnnotations{OpenWorldHint: boolPtr(true)},
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in generateIn) (*mcp.CallToolResult, any, error) {
 		j, err := e.Generate(ctx, GenerateRequest{
 			SessionID: in.SessionID, Title: in.Title, Prompt: in.Prompt, Count: in.Count,
-			AspectRatio: in.AspectRatio, Size: in.Size, References: in.ReferenceImages,
+			AspectRatio: in.AspectRatio, Size: in.Size, References: in.ReferenceImages, Engine: in.Engine,
 		})
 		if err != nil {
 			return nil, nil, err
@@ -492,7 +498,7 @@ func newMCPServer(e *Engine, version string) *mcp.Server {
 		var b strings.Builder
 		fmt.Fprintf(&b, "%d session(s).\n", len(list))
 		for _, s := range list {
-			fmt.Fprintf(&b, "- %s  %s  %d turn(s), %d image(s)  %q", s.SessionID, s.Status, s.Turns, s.Images, s.Title)
+			fmt.Fprintf(&b, "- %s  %s  %s  %d turn(s), %d image(s)  %q", s.SessionID, s.Status, s.Engine, s.Turns, s.Images, s.Title)
 			if s.ActiveJob != "" {
 				b.WriteString("  running " + s.ActiveJob)
 			}
@@ -523,7 +529,7 @@ func newMCPServer(e *Engine, version string) *mcp.Server {
 		}
 		e.mu.Unlock()
 		var b strings.Builder
-		fmt.Fprintf(&b, "Session %s %q: %s, %d turn(s), %d image(s).\n", sv.SessionID, sv.Title, sv.Status, sv.Turns, sv.Images)
+		fmt.Fprintf(&b, "Session %s %q (%s): %s, %d turn(s), %d image(s).\n", sv.SessionID, sv.Title, engineLabel(sv.Engine), sv.Status, sv.Turns, sv.Images)
 		for _, j := range g.Jobs {
 			ids := make([]string, len(j.Images))
 			for i, img := range j.Images {
@@ -535,7 +541,7 @@ func newMCPServer(e *Engine, version string) *mcp.Server {
 			}
 		}
 		if sv.Screen != "" {
-			b.WriteString("Antigravity: " + sv.Screen + "\n")
+			b.WriteString(engineLabel(sv.Engine) + ": " + sv.Screen + "\n")
 		}
 		return textResult(b.String(), map[string]any{"session": sv, "jobs": g.Jobs}), nil, nil
 	})

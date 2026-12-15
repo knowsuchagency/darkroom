@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -8,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -18,13 +20,52 @@ type Config struct {
 	PublicURL  string
 	MaxLive    int
 	JobTimeout time.Duration
-	AgyBin     string
-	AgyModel   string
-	AgyEffort  string
-	BrainDir   string
+
+	// DefaultEngine is the image engine a new session uses when the request
+	// names none: EngineAgy or EngineCodex.
+	DefaultEngine string
+
+	// An empty AgyBin or CodexBin means that engine is not installed here.
+	AgyBin    string
+	AgyModel  string
+	AgyEffort string
+	BrainDir  string
+
+	CodexBin  string
+	CodexHome string
+	// CodexSandbox is "read-only" (Codex confines its own commands) or "none",
+	// for when the whole server already runs in a container that is the sandbox.
+	CodexSandbox string
+	CodexModel   string
+	CodexEffort  string
 }
 
-// Engine owns the session directories and one short-lived agy process per active turn.
+// The image engines. A session keeps the one it started with, because a
+// conversation lives in one CLI's history and cannot move to the other.
+const (
+	EngineAgy   = "agy"
+	EngineCodex = "codex"
+)
+
+func engineLabel(name string) string {
+	if name == EngineCodex {
+		return "Codex"
+	}
+	return "Antigravity"
+}
+
+// available reports whether an engine's CLI is installed. Callers need no lock.
+func (e *Engine) available(name string) bool {
+	switch name {
+	case EngineAgy:
+		return e.cfg.AgyBin != ""
+	case EngineCodex:
+		return e.cfg.CodexBin != ""
+	}
+	return false
+}
+
+// Engine owns the session directories and one short-lived CLI process per active turn.
 type Engine struct {
 	cfg      Config
 	log      *slog.Logger
@@ -49,6 +90,8 @@ type GenerateRequest struct {
 	AspectRatio string
 	Size        string
 	References  []string
+	// Engine picks the image engine for a new session; empty means the default.
+	Engine string
 }
 
 var (
@@ -82,6 +125,15 @@ func (e *Engine) Generate(ctx context.Context, req GenerateRequest) (*JobView, e
 	if req.Count == 0 {
 		req.Count = 1
 	}
+	if req.Engine != "" {
+		if req.SessionID != "" {
+			return nil, errors.New("engine applies only to a new session; a session keeps the engine it started with")
+		}
+		if req.Engine != EngineAgy && req.Engine != EngineCodex {
+			return nil, fmt.Errorf("engine must be %q or %q", EngineAgy, EngineCodex)
+		}
+	}
+	engine := cmp.Or(req.Engine, e.cfg.DefaultEngine)
 	refs := append([]string{}, req.References...)
 	for _, id := range promptImageRe.FindAllString(req.Prompt, -1) {
 		if !contains(refs, id) {
@@ -96,7 +148,7 @@ func (e *Engine) Generate(ctx context.Context, req GenerateRequest) (*JobView, e
 	e.mu.Lock()
 	if len(e.done) >= e.cfg.MaxLive {
 		e.mu.Unlock()
-		return nil, fmt.Errorf("all %d Antigravity workers are busy; wait for a job to finish", e.cfg.MaxLive)
+		return nil, fmt.Errorf("all %d workers are busy; wait for a job to finish", e.cfg.MaxLive)
 	}
 	var s *Session
 	created := false
@@ -110,6 +162,7 @@ func (e *Engine) Generate(ctx context.Context, req GenerateRequest) (*JobView, e
 			e.mu.Unlock()
 			return nil, fmt.Errorf("session %s is closed; leave session_id out to start a new one", s.ID)
 		}
+		engine = s.engine()
 		if a := s.activeJob(); a != nil {
 			e.mu.Unlock()
 			return nil, fmt.Errorf("session %s is busy with job %s; wait for it, cancel it, or leave session_id out to start another session", s.ID, a.ID)
@@ -119,9 +172,16 @@ func (e *Engine) Generate(ctx context.Context, req GenerateRequest) (*JobView, e
 		if title == "" {
 			title = clip(req.Prompt, 40)
 		}
-		s = &Session{ID: newSessionID(), Title: title, CreatedAt: now}
+		s = &Session{ID: newSessionID(), Title: title, Engine: engine, CreatedAt: now}
 		e.sessions[s.ID] = s
 		created = true
+	}
+	if !e.available(engine) {
+		if created {
+			delete(e.sessions, s.ID)
+		}
+		e.mu.Unlock()
+		return nil, fmt.Errorf("%s is not installed on this server", engineLabel(engine))
 	}
 	turn := len(s.Jobs) + 1
 	job := &Job{
@@ -159,7 +219,7 @@ func (e *Engine) Generate(ctx context.Context, req GenerateRequest) (*JobView, e
 		}
 		return nil, err
 	}
-	brief := e.brief(sid, job, paths)
+	brief := e.brief(sid, engine, job, paths)
 	if err := os.WriteFile(filepath.Join(dir, "BRIEF.md"), []byte(brief), 0o600); err != nil {
 		e.finish(sid, job.ID, StateFailed, err.Error(), "", nil)
 		return nil, err
@@ -174,7 +234,7 @@ func (e *Engine) Generate(ctx context.Context, req GenerateRequest) (*JobView, e
 	return view, nil
 }
 
-func (e *Engine) brief(sid string, job *Job, refs []refFile) string {
+func (e *Engine) brief(sid, engine string, job *Job, refs []refFile) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "# Image request, turn %d\n\n%s\n\n## Deliverables\n\n", job.Turn, job.Prompt)
 	if job.Count == 1 {
@@ -188,8 +248,17 @@ func (e *Engine) brief(sid string, job *Job, refs []refFile) string {
 	if job.Size != "" {
 		fmt.Fprintf(&b, "- Exactly %s pixels. Generate at the nearest shape; Darkroom handles final sizing.\n", job.Size)
 	}
+	tool := "Antigravity's native generate_image tool (via image-generator if needed)"
+	if engine == EngineCodex {
+		tool = "your built-in image generation tool"
+	}
 	if len(refs) > 0 {
-		b.WriteString("\n## Reference images\n\nPass these absolute paths as image inputs to the native image tool, not just text descriptions.\n\n")
+		b.WriteString("\n## Reference images\n\n")
+		if engine == EngineCodex {
+			b.WriteString("Open each one at full size with view_image before you start, and generate from them, not from a text description of them.\n\n")
+		} else {
+			b.WriteString("Pass these absolute paths as image inputs to the native image tool, not just text descriptions.\n\n")
+		}
 		for _, r := range refs {
 			fmt.Fprintf(&b, "- %s (%s)\n", r.Path, r.Label)
 		}
@@ -197,13 +266,13 @@ func (e *Engine) brief(sid string, job *Job, refs []refFile) string {
 	fmt.Fprintf(&b, `
 ## Rules
 
-- Use Antigravity's native generate_image tool (via image-generator if needed). Raster only:
+- Use %s. Raster only:
   never write code, SVG or scripts. Do not run commands, copy files or use external services.
 - For edits, pass the original file to the image tool and preserve everything not requested to change.
   Earlier briefs and full-size results are in %s, one numbered folder per turn.
-- Leave results in the native artifact directory. Reply with each generated filename and a short description.
-  If unable to generate, say why in one or two sentences.
-`, filepath.Join(e.sessionDir(sid), "turns"))
+- Leave results where the image tool saves them; Darkroom collects them. Reply with each generated
+  filename and a short description. If unable to generate, say why in one or two sentences.
+`, tool, filepath.Join(e.sessionDir(sid), "turns"))
 	return b.String()
 }
 
@@ -219,22 +288,29 @@ func (e *Engine) run(sid, jid, brief string) {
 	}
 	job.stop = cancel
 	job.State, job.StartedAt = StateRunning, time.Now()
-	id := s.Conversation
+	engine := s.engine()
 	e.save(s)
 	e.mu.Unlock()
 
-	reply, err := e.antigravity(ctx, s, job, id, brief)
+	var reply string
+	var err error
+	if engine == EngineCodex {
+		reply, err = e.codex(ctx, s, job, brief)
+	} else {
+		reply, err = e.antigravity(ctx, s, job, brief)
+	}
 	images := e.collect(sid, job.Turn)
+	name := engineLabel(engine)
 	state, problem := StateDone, ""
 	switch {
 	case errors.Is(ctx.Err(), context.DeadlineExceeded):
-		state, problem = StateFailed, fmt.Sprintf("Antigravity timed out after %s", e.cfg.JobTimeout)
+		state, problem = StateFailed, fmt.Sprintf("%s timed out after %s", name, e.cfg.JobTimeout)
 	case err != nil:
 		state, problem = StateFailed, err.Error()
 	case len(images) == 0:
-		state, problem = StateFailed, "Antigravity finished without generating an image."
+		state, problem = StateFailed, name+" finished without generating an image."
 	case len(images) < job.Count:
-		problem = fmt.Sprintf("Antigravity generated %d of %d requested images.", len(images), job.Count)
+		problem = fmt.Sprintf("%s generated %d of %d requested images.", name, len(images), job.Count)
 	}
 	e.finish(sid, jid, state, problem, reply, images)
 }
@@ -313,6 +389,34 @@ func (e *Engine) collect(sid string, turn int) []Image {
 	return images
 }
 
+// importNew copies the raster files a CLI wrote to its own artifact directory
+// during this turn into the turn's folder as numbered PNGs, oldest first. A
+// resumed conversation's directory holds every earlier image too, so the
+// turn's start time is what separates them. It runs even after a failure or
+// an interruption, so finished outputs are kept.
+func (e *Engine) importNew(src string, s *Session, j *Job) error {
+	names := listImages(src, j.StartedAt)
+	mod := func(name string) time.Time {
+		st, err := os.Stat(filepath.Join(src, name))
+		if err != nil {
+			return time.Time{}
+		}
+		return st.ModTime()
+	}
+	sort.SliceStable(names, func(a, b int) bool { return mod(names[a]).Before(mod(names[b])) })
+	var problem error
+	for i, name := range names {
+		if i == j.Count {
+			break
+		}
+		dst := filepath.Join(e.turnDir(s.ID, j.Turn), fmt.Sprintf("%02d.png", i+1))
+		if err := savePNG(filepath.Join(src, name), dst, j.Size); err != nil {
+			problem = fmt.Errorf("saving %s: %w", name, err)
+		}
+	}
+	return problem
+}
+
 func listImages(dir string, notBefore time.Time) []string {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -358,7 +462,7 @@ func (e *Engine) Wait(ctx context.Context, jid string, d time.Duration) (*JobVie
 	return e.jobView(job), nil
 }
 
-// Cancel interrupts only this turn's agy process.
+// Cancel interrupts only this turn's CLI process.
 func (e *Engine) Cancel(ctx context.Context, jid string) (*JobView, error) {
 	e.mu.Lock()
 	job := e.job(jid)
