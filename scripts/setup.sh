@@ -3,7 +3,7 @@
 # A claude.ai cloud session runs this as it starts (.claude/settings.json).
 set -euo pipefail
 cd "$(dirname "$0")/.."
-scripts/sandbox.sh 'go mod download && bun install'
+scripts/sandbox.sh 'go mod download && bun install --no-save'
 
 # keep the pinned go and bun on PATH for the rest of the cloud session
 if [ "${CLAUDE_CODE_REMOTE:-}" = true ] && [ -n "${CLAUDE_ENV_FILE:-}" ]; then
