@@ -1,4 +1,4 @@
-# The dev sandbox: `isb up -d`, then the mise tasks. Third-party code (Go
+# The dev sandbox: `isb up -d`, then the Makefile targets. Third-party code (Go
 # modules, the npm packages Alchemy needs) is fetched and run in here, not on
 # the host. Only this directory is mounted.
 name: darkroom

@@ -2,6 +2,8 @@ module darkroom
 
 go 1.25.0
 
+toolchain go1.26.0
+
 require (
 	github.com/modelcontextprotocol/go-sdk v1.7.0
 	golang.org/x/image v0.30.0

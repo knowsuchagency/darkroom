@@ -1,5 +1,5 @@
 // darkroom's deployment: one isb stack (deploy/stack.yaml) in the org named by
-// ISB_ORG. `mise run deploy` builds the image, then runs this with the image's
+// ISB_ORG. `make deploy` builds the image, then runs this with the image's
 // digest and the settings in deploy.env.
 import { readFileSync } from "node:fs";
 import * as Isb from "@execution-associates/isb-alchemy";

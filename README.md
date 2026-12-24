@@ -129,15 +129,22 @@ sets the default engine.
 
 ```sh
 isb up -d            # the dev sandbox in isb.yaml: Go, bun and Alchemy run in it
-mise run check       # go vet and go test
-mise run plan        # what a deploy would change
-mise run deploy      # build the image in isb, then alchemy deploy
-mise run logs
+make setup           # the pinned Go and bun, and the dependencies, in the sandbox
+make check           # go vet and go test
+make test            # go test
+make build           # bin/darkroom
+make image           # build the image in isb
+make plan            # what a deploy would change
+make deploy          # build the image in isb, then alchemy deploy
+make logs
 ```
 
-`mise run deploy` builds `registry:darkroom:<VERSION>` and deploys it by digest, so an unchanged
+`make deploy` builds `registry:darkroom:<VERSION>` and deploys it by digest, so an unchanged
 image restarts nothing. Settings are in `deploy.env`. Alchemy's state is `.alchemy/` in this
 checkout. Undo a deploy with `isb --org default stack rollback darkroom`.
+
+A claude.ai cloud session runs `make setup` as it starts, and `check`, `test` and `build` run there
+directly. The image, plan, deploy and logs targets need isb and 1Password, so they do not work there.
 
 The deploy talks to isb at its public hostname, which is behind Cloudflare Access, so it carries two
 credentials. `scripts/alchemy.sh` reads both from 1Password for that one command:

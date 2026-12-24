@@ -7,7 +7,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-[ -s .image ] || { echo "no .image: run \`mise run image\` first" >&2; exit 1; }
+[ -s .image ] || { echo "no .image: run \`make image\` first" >&2; exit 1; }
 set -a
 . ./deploy.env
 set +a
@@ -36,4 +36,4 @@ done
 
 isb up -d >/dev/null
 exec op run -- isb exec darkroom-dev "${pass[@]}" -- bash -lc \
-  'cd ~/darkroom && mise use -g bun >/dev/null 2>&1; mise exec bun -- bun install --frozen-lockfile 2>/dev/null || mise exec bun -- bun install; mise exec bun -- bunx alchemy "$@"' alchemy "$@"
+  'cd ~/darkroom && . scripts/toolchain.sh && { bun install --frozen-lockfile 2>/dev/null || bun install; } && bunx alchemy "$@"' alchemy "$@"
